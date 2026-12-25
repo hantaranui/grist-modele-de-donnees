@@ -1,0 +1,20 @@
+{
+  "name": "grist-modele-de-donnees",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "esbuild src/main.js --bundle --format=iife --external:html2canvas --external:dompurify --external:canvg --outfile=widget.js --sourcemap --watch=forever --servedir=. --serve=5181",
+    "build": "esbuild src/main.js --bundle --format=iife --external:html2canvas --external:dompurify --external:canvg --outfile=widget.js",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "jsdom": "^25.0.0",
+    "vitest": "^3.0.0"
+  },
+  "dependencies": {
+    "jspdf": "4.2.1"
+  }
+}
