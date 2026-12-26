@@ -17,7 +17,7 @@ export function tableAnchor(positions, tableId, offset = 0, side = "left") {
 }
 
 // Convertit une position souris écran (clientX/clientY) en coordonnées du
-// canvas non zoomé — même formule que setZoomAround dans app.js, réutilisée
+// canvas non zoomé — même formule que setZoomAround dans app/viewport.js, réutilisée
 // ici pour tracer un trait de liaison qui suit la souris pendant le tracé.
 export function canvasPointFromClient(clientX, clientY, rect, scrollLeft, scrollTop, zoom) {
   return {

@@ -17,6 +17,11 @@ export function isStagedTableName(staging, id) {
   return staging.tables.some((t) => t.name === id);
 }
 
+// À qui appartient un nouveau champ : une table réelle, ou une table elle-même en brouillon.
+export function ownerOf(staging, tableId) {
+  return { kind: isStagedTableName(staging, tableId) ? "staged" : "real", id: tableId };
+}
+
 function sameOwner(a, b) {
   return a.kind === b.kind && a.id === b.id;
 }
@@ -98,8 +103,8 @@ export function validateNewFieldName(staging, tables, owner, name) {
   return null;
 }
 
-// Une fois une table brouillon devenue réelle (phase 1 de commitSchema, voir
-// app.js), fait pointer les champs qui la référençaient (comme propriétaire
+// Une fois une table brouillon devenue réelle (étape 1 de writeSchema, voir
+// app/schemaSubmit.js), fait pointer les champs qui la référençaient (comme propriétaire
 // ou comme cible d'une liaison) vers son id réel — Grist peut adapter le nom
 // demandé (espaces, caractères invalides...), donc l'id réel diffère parfois
 // du nom initialement tapé. Sans cette résolution, toute action ultérieure

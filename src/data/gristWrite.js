@@ -86,7 +86,7 @@ export function isGristWriteAvailable() {
 
 // Envoie un lot d'actions au document Grist réellement ouvert (mode édition :
 // la validation d'un brouillon de schéma envoie plusieurs actions à la fois —
-// voir data/schemaCommit.js et commitSchema dans app.js). Rejette si Grist
+// voir data/schemaCommit.js et writeSchema dans app/schemaSubmit.js). Rejette si Grist
 // refuse ou si l'appel échoue — à charge de l'appelant de le signaler
 // clairement (règle "jamais de succès supposé en silence").
 export async function applyActionsToGrist(actions) {

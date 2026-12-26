@@ -13,6 +13,9 @@ export function createState(tables) {
     // explicite : aucune interaction de création n'est possible tant que ce
     // n'est pas true.
     editMode: false,
+    // Vrai pendant l'écriture dans Grist : un seul envoi à la fois, et le
+    // brouillon ne peut plus changer jusqu'à la fin.
+    isSubmitting: false,
     // Brouillon de schéma (tables/champs/liaisons pas encore écrits dans
     // Grist) — voir data/staging.js et data/displayModel.js.
     staging: createStagingState(),

@@ -217,7 +217,7 @@ export function attachCardBehaviors(canvasContent, getPositions, callbacks, getZ
 
     // Ligne « + n autres champs » : le clic (ou Entrée / Espace, qui déclenchent
     // aussi « click » sur un bouton) déplie la table sur place en focus, ou ouvre
-    // le focus de la table pendant une recherche (choix fait dans app.js).
+    // le focus de la table pendant une recherche (choix fait dans app/display.js).
     // Le bouton est hors de l'en-tête : la carte ne se déplace pas.
     const summaryRow = card.querySelector(".summary-row");
     if (summaryRow) {
