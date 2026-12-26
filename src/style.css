@@ -777,7 +777,7 @@ select:focus-visible {
   pointer-events: none;
   /* Un <svg> racine rogne son contenu à sa propre boîte par défaut
      (overflow: hidden implicite). La taille de .canvas-content est ajustée
-     aux tables par src/app.js ; 1480×900 est seulement la taille de départ.
+     aux tables par src/app/viewport.js ; 1480×900 est seulement la taille de départ.
      overflow: visible évite de rogner une liaison qui dépasserait cette boîte. */
   overflow: visible;
 }
@@ -1406,7 +1406,7 @@ select:focus-visible {
   position: absolute;
   inset: 0;
   /* Au-dessus du reste du canvas (cartes, légende, zoom...) : ces contrôles
-     sont rendus inactifs (inert) par app.js tant que le message est visible. */
+     sont rendus inactifs (inert) par app/panels.js tant que le message est visible. */
   z-index: 18;
   display: none;
   align-items: center;
@@ -1552,7 +1552,7 @@ select:focus-visible {
 
 /* ---------- Mouvement réduit ---------- */
 /* Pour une personne qui a demandé moins d'animations dans son ordinateur.
-   Les défilements animés sont coupés dans src/app.js (scrollBehavior). */
+   Les défilements animés sont coupés dans src/app/focusMode.js (scrollBehavior). */
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
   /* L'anneau est immobile : le texte « Chargement… » informe. */

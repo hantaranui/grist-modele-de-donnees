@@ -30,10 +30,20 @@ export function setupPanels(app) {
   function updateEmptyStateOverlay() {
     const shouldShow = isEffectivelyEmpty(tables) && !state.editMode && isStagingEmpty(state.staging);
     dom.emptyState.classList.toggle("is-visible", shouldShow);
-    // « inert » : zone impossible à cliquer et à atteindre au clavier.
-    [dom.sidebar, dom.canvasWrap, dom.legend, dom.healthPanel, dom.zoomControls].forEach((el) => {
-      el.toggleAttribute("inert", shouldShow);
+    updateInertAreas();
+  }
+
+  // « inert » : zone impossible à cliquer et à atteindre au clavier.
+  // - Sous le message d'accueil : tout ce qu'il recouvre, et la barre latérale.
+  // - Pendant l'écriture dans Grist : ce qui permet de changer le brouillon, sinon
+  //   un ajout fait à ce moment serait perdu.
+  function updateInertAreas() {
+    const isCovered = dom.emptyState.classList.contains("is-visible");
+    [dom.sidebar, dom.legend, dom.healthPanel, dom.zoomControls].forEach((el) => {
+      el.toggleAttribute("inert", isCovered);
     });
+    dom.canvasWrap.toggleAttribute("inert", isCovered || state.isSubmitting);
+    dom.editModeBanner.toggleAttribute("inert", state.isSubmitting);
   }
 
   function updateStagingToolbar() {
@@ -73,5 +83,5 @@ export function setupPanels(app) {
   bindPanelToggle(dom.healthPanel, dom.healthToggle);
   updateStats();
 
-  Object.assign(app, { updateStats, updateEmptyStateOverlay, updateStagingToolbar });
+  Object.assign(app, { updateStats, updateEmptyStateOverlay, updateInertAreas, updateStagingToolbar });
 }

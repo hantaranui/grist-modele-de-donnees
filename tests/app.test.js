@@ -5,7 +5,8 @@ import {
 } from "./helpers/startWidget.js";
 
 // Tests des gestes : ils démarrent le vrai widget et vérifient ce que voit la
-// personne. Ils ne connaissent pas l'organisation interne du code.
+// personne. Seule exception : pour simuler Grist, tests/helpers/startWidget.js
+// remplace trois fichiers de src/data/, donc par leur chemin.
 const ALL_TABLES = 9;
 const healthCounts = () => [...document.querySelectorAll("#health-body .health-count")].map((el) => Number(el.textContent));
 const row = (tableId, field) => cardOf(tableId).querySelector(`[data-field="${field}"]`);
@@ -66,6 +67,12 @@ describe("mode focus", () => {
   it("cliquer sur une référence ouvre la table visée", () => {
     click(row("Exemplaires", "Livre").querySelector(".fref-target"));
     expect(byId("focus-name").textContent).toBe("Livres");
+  });
+
+  it("une ligne de « Santé du modèle » ouvre la table concernée", () => {
+    const chip = document.querySelector("#health-body .health-item-chip");
+    click(chip);
+    expect(byId("focus-name").textContent).toBe(chip.querySelector(".chip-table").textContent);
   });
 
   it("« Toutes les liaisons » quitte le focus", () => {
@@ -234,6 +241,19 @@ describe("mode édition, hors de Grist", () => {
     expect(byId("new-table-btn").disabled).toBe(false);
   });
 
+  it("un formulaire ouvert se ferme quand on retire un brouillon : on peut de nouveau ajouter", () => {
+    stageTable("Auteurs");
+    click(byId("new-table-btn"));
+    click(cardOf("Auteurs").querySelector(".staged-remove-table"));
+    expect(document.querySelector(".is-draft")).toBeNull();
+    expect(byId("new-table-btn").disabled).toBe(false);
+    stageTable("Editeurs");
+    click(cardOf("Editeurs").querySelector(".add-field-row"));
+    click(byId("discard-staging-btn"));
+    stageTable("Auteurs");
+    expect(byId("staging-count").textContent).toBe("1 table en attente");
+  });
+
   it("chercher et « Réinitialiser » marchent avec le formulaire « Nouvelle table » ouvert", () => {
     click(byId("new-table-btn"));
     search("titre");
@@ -311,7 +331,7 @@ describe("dans un document Grist", () => {
 
   it("si la relecture échoue, le message dit que les tables existent", async () => {
     const grist = await startInGrist();
-    grist.onActions = () => (grist.failNextRead = true);
+    grist.onActions = () => (grist.failReads = true);
     click(byId("edit-mode-toggle"));
     stageTable("Auteurs");
     click(byId("commit-schema-btn"));
@@ -319,6 +339,72 @@ describe("dans un document Grist", () => {
     await settle();
     expect(byId("toast").textContent).toContain("Les tables ont été créées");
     expect(byId("commit-schema-btn").disabled).toBe(false);
+  });
+
+  it("pendant l'envoi, le brouillon ne peut plus changer ; ensuite tout redevient actif", async () => {
+    await startInGrist();
+    click(byId("edit-mode-toggle"));
+    stageTable("Auteurs");
+    click(byId("commit-schema-btn"));
+    click(byId("confirm-confirm"));
+    const areas = ["canvas-wrap", "edit-mode-banner"].map(byId);
+    expect(areas.every((el) => el.hasAttribute("inert"))).toBe(true);
+    await settle();
+    expect(areas.some((el) => el.hasAttribute("inert"))).toBe(false);
+  });
+
+  it("si Grist change le nom d'une table créée, ses champs visent le vrai nom", async () => {
+    const grist = await startInGrist();
+    click(byId("edit-mode-toggle"));
+    stageTable("Mes auteurs");
+    stageField("Mes auteurs", "Prenom");
+    click(byId("commit-schema-btn"));
+    click(byId("confirm-confirm"));
+    await settle();
+    expect(grist.actions.find(([kind]) => kind === "AddColumn")[1]).toBe("Mes_auteurs");
+    expect(byId("toast").textContent).toContain("Schéma validé");
+  });
+
+  // Prépare un brouillon, puis fait refuser par Grist l'ajout des colonnes.
+  async function submitWithColumnFailure(prepareDraft) {
+    await startInGrist();
+    const { docApi } = window.grist;
+    const accept = docApi.applyUserActions;
+    docApi.applyUserActions = async (actions) => {
+      if (actions[0][0] === "AddColumn") throw new Error("refusé");
+      return accept(actions);
+    };
+    click(byId("edit-mode-toggle"));
+    prepareDraft();
+    click(byId("commit-schema-btn"));
+    click(byId("confirm-confirm"));
+    await settle();
+    return byId("toast").textContent;
+  }
+
+  it("si l'ajout des colonnes échoue, le message ne parle de tables que s'il y en a de nouvelles", async () => {
+    const withTable = await submitWithColumnFailure(() => {
+      stageTable("Auteurs");
+      stageField("Auteurs", "Prenom");
+    });
+    expect(withTable).toContain("Les tables ont été créées, mais l'ajout des colonnes a échoué");
+    expect(byId("staging-count").textContent).toBe("1 champ en attente");
+
+    const withoutTable = await submitWithColumnFailure(() => stageField("Livres", "Resume"));
+    expect(withoutTable).toContain("L'ajout des colonnes a échoué");
+    expect(withoutTable).not.toContain("tables ont été créées");
+  });
+
+  it("si seule la dernière relecture échoue, le message dit que le schéma est créé", async () => {
+    const grist = await startInGrist();
+    grist.onActions = () => (grist.failReads = true);
+    click(byId("edit-mode-toggle"));
+    stageField("Livres", "Resume");
+    click(byId("commit-schema-btn"));
+    click(byId("confirm-confirm"));
+    await settle();
+    expect(byId("toast").textContent).toContain("Le schéma a bien été créé dans Grist");
+    expect(byId("commit-schema-btn").hidden).toBe(true); // plus rien à envoyer de nouveau
   });
 
   it("si l'envoi échoue, le message dit que rien n'a été écrit et le brouillon reste", async () => {
@@ -342,5 +428,30 @@ describe("dans un document Grist", () => {
     click(byId("edit-mode-toggle"));
     expect(isShown("empty-state")).toBe(false);
     expect(byId("canvas-wrap").hasAttribute("inert")).toBe(false);
+  });
+});
+
+describe("bouton « Télécharger »", () => {
+  const exportFullPdf = vi.fn(() => "modele.pdf");
+  const exportFocusPdf = vi.fn(() => "focus.pdf");
+
+  beforeEach(async () => {
+    // Le dessin du PDF a ses propres tests : ici, on vérifie seulement ce qui est demandé.
+    vi.doMock("../src/render/pdfExport.js", () => ({ exportFullPdf, exportFocusPdf }));
+    await startDemo();
+  });
+  afterEach(() => vi.doUnmock("../src/render/pdfExport.js"));
+
+  it("« Toutes les liaisons » télécharge le modèle entier, une table choisie son focus", () => {
+    click(byId("mode-all"));
+    click(byId("download-pdf"));
+    expect(exportFullPdf.mock.lastCall[0].tables).toHaveLength(ALL_TABLES);
+    expect(byId("toast").textContent).toBe("PDF téléchargé : modele.pdf");
+
+    clickTitle("Livres");
+    click(byId("download-pdf"));
+    const request = exportFocusPdf.mock.lastCall[0];
+    expect(request.focusedId).toBe("Livres");
+    expect(request.fullTables.map((t) => t.id).sort()).toEqual(["Adherents", "Exemplaires", "Livres"]);
   });
 });

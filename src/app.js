@@ -80,6 +80,4 @@ export function initApp(dom, rawTables = TABLES, options = {}) {
 
   app.renderAll();
   app.fitWhenReady();
-
-  return { state, setFocus: app.setFocus };
 }

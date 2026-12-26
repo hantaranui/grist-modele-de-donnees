@@ -125,7 +125,7 @@ export async function startInGrist(tableNames = ["Livres"]) {
   const columns = tables.map((t) => ({
     id: t.id, parentId: t.id, parentPos: 1, colId: "Nom", label: "Nom", type: "Text", isFormula: false, formula: ""
   }));
-  const grist = { actions: [], failNextRead: false, tables, columns };
+  const grist = { actions: [], failReads: false, tables, columns };
   const toColumns = (rows) => {
     const result = { id: [] };
     rows.forEach((row, i) => Object.entries(row).forEach(([key, value]) => ((result[key] ||= [])[i] = value)));
@@ -135,7 +135,7 @@ export async function startInGrist(tableNames = ["Livres"]) {
     ready: vi.fn(),
     docApi: {
       async fetchTable(name) {
-        if (grist.failNextRead) throw new Error("coupure réseau");
+        if (grist.failReads) throw new Error("coupure réseau");
         if (name === "_grist_Tables") return toColumns(tables);
         if (name === "_grist_Tables_column") return toColumns(columns);
         return { id: [] };
@@ -143,7 +143,10 @@ export async function startInGrist(tableNames = ["Livres"]) {
       async applyUserActions(actions) {
         grist.actions.push(...actions);
         actions.forEach(([kind, tableId, colId, info]) => {
-          if (kind === "AddTable") tables.push({ id: tables.length + 1, tableId, summarySourceTable: 0 });
+          // Comme le vrai Grist : un espace n'est pas permis dans le nom d'une table.
+          if (kind === "AddTable") {
+            tables.push({ id: tables.length + 1, tableId: tableId.replaceAll(" ", "_"), summarySourceTable: 0 });
+          }
           if (kind === "AddColumn") {
             const parentId = tables.find((t) => t.tableId === tableId).id;
             const id = columns.length + 1;

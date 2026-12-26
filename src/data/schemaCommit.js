@@ -14,7 +14,7 @@ import { buildGristTypeString, buildGristRefTypeString } from "./gristTypeMappin
 // existe déjà réellement, et la seule façon d'en être sûr sans supposer un
 // ordre d'exécution interne à un lot (jamais vérifié) est d'attendre la
 // résolution du premier appel avant de construire le second — voir
-// commitSchema dans app.js.
+// writeSchema dans app/schemaSubmit.js.
 
 // Phase 1 : une action AddTable par table en brouillon, dans l'ordre où
 // elles ont été ajoutées au brouillon.
@@ -43,7 +43,7 @@ export function resolveStagedTableNames(stagedTables, beforeTableRows, afterTabl
 // Phase 2 : une action AddColumn par champ en brouillon (simple ou liaison),
 // à envoyer une fois la phase 1 confirmée. Suppose que owner/ref pointent
 // déjà vers des id réels (voir data/staging.js, resolveStagedFieldReferences,
-// appelé juste avant dans commitSchema) — jamais le nom brouillon d'origine.
+// appelé juste avant dans writeSchema) — jamais le nom brouillon d'origine.
 export function buildAddColumnActions(staging) {
   return staging.fields.map((f) => {
     const colId = sanitizeColId(f.name);
@@ -59,7 +59,7 @@ export function buildAddColumnActions(staging) {
 // tables ET les colonnes réellement créées (phases 1 et 2) — visibleCol
 // attend l'id interne de la colonne à afficher, pas son colId, d'où le
 // besoin de relire les lignes brutes de _grist_Tables_column à ce stade
-// (voir fetchRawGristMetadata et commitSchema dans app.js). Sans ce
+// (voir fetchRawGristMetadata et writeSchema dans app/schemaSubmit.js). Sans ce
 // réglage, Grist affiche l'identifiant interne brut de ligne à la place du
 // champ attendu — repéré en pratique par l'utilisateur sur un vrai document.
 export function buildVisibleColActions(staging, tableRows, columnRows) {
@@ -82,7 +82,7 @@ export function buildVisibleColActions(staging, tableRows, columnRows) {
     if (!f.ref || !f.displayField) return;
     const refColumn = findColumn(f.owner.id, f.name);
     const displayColumn = findColumn(f.ref.id, f.displayField);
-    if (!refColumn || !displayColumn) return; // colonne introuvable : signalé séparément, pas d'erreur silencieuse côté commitSchema
+    if (!refColumn || !displayColumn) return; // colonne introuvable : signalé séparément, pas d'erreur silencieuse côté writeSchema
     actions.push(buildModifyColumnAction(f.owner.id, refColumn.colId, { visibleCol: displayColumn.id }));
   });
   return actions;

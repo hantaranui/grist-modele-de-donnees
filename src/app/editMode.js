@@ -40,6 +40,11 @@ export function setupEditMode(app) {
     dom.newTableBtn.disabled = false;
   }
 
+  // Ferme le formulaire en cours, s'il y en a un.
+  function cancelActiveDraft() {
+    activeDraftCancel?.();
+  }
+
   // Première protection contre une écriture involontaire dans Grist : en
   // dehors de ce mode, rien de tout ceci n'est même accessible (aucune
   // interaction de création possible).
@@ -51,7 +56,6 @@ export function setupEditMode(app) {
     dom.editModeToggle.classList.toggle("is-active", on);
     dom.editModeToggle.setAttribute("aria-pressed", String(on));
     dom.editModeBanner.classList.toggle("is-visible", on);
-    if (!on) activeDraftCancel?.();
     app.renderAll();
     if (!on) app.showSearchResults(); // un mot est peut-être encore cherché
   }
@@ -192,6 +196,7 @@ export function setupEditMode(app) {
 
   Object.assign(app, {
     hasActiveDraft,
+    cancelActiveDraft,
     startFieldDraft,
     removeStagedTableAndRerender,
     removeStagedFieldAndRerender

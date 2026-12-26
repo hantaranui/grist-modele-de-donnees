@@ -165,7 +165,9 @@ export function setupDisplay(app) {
   }
 
   function renderAll() {
-    // Les cartes vont être recréées : plus d'infobulle ni de liaison survolée.
+    // Les cartes vont être recréées : plus d'infobulle, de liaison survolée ni de
+    // formulaire ouvert (il disparaît avec elles).
+    app.cancelActiveDraft();
     tooltip.hide();
     state.hoveredConn = null;
     const display = getDisplay();

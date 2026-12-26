@@ -348,6 +348,9 @@
       // explicite : aucune interaction de création n'est possible tant que ce
       // n'est pas true.
       editMode: false,
+      // Vrai pendant l'écriture dans Grist : un seul envoi à la fois, et le
+      // brouillon ne peut plus changer jusqu'à la fin.
+      isSubmitting: false,
       // Brouillon de schéma (tables/champs/liaisons pas encore écrits dans
       // Grist) — voir data/staging.js et data/displayModel.js.
       staging: createStagingState(),
@@ -1301,6 +1304,7 @@
       };
     }
     function renderAll() {
+      app.cancelActiveDraft();
       tooltip.hide();
       state.hoveredConn = null;
       const display = getDisplay();
@@ -15680,6 +15684,9 @@
       dom2.canvasContent.classList.remove("is-drafting");
       dom2.newTableBtn.disabled = false;
     }
+    function cancelActiveDraft() {
+      activeDraftCancel?.();
+    }
     function setEditMode(on) {
       if (on) app.closeSearchResults();
       if (state.focused) app.leaveFocus();
@@ -15687,7 +15694,6 @@
       dom2.editModeToggle.classList.toggle("is-active", on);
       dom2.editModeToggle.setAttribute("aria-pressed", String(on));
       dom2.editModeBanner.classList.toggle("is-visible", on);
-      if (!on) activeDraftCancel?.();
       app.renderAll();
       if (!on) app.showSearchResults();
     }
@@ -15802,6 +15808,7 @@
     dom2.newTableBtn.addEventListener("click", () => startNewTableDraft());
     Object.assign(app, {
       hasActiveDraft,
+      cancelActiveDraft,
       startFieldDraft,
       removeStagedTableAndRerender,
       removeStagedFieldAndRerender
@@ -16066,7 +16073,7 @@
       const { sourceId, path } = linkDragState;
       path.remove();
       linkDragState = null;
-      const targetCard = e.target.closest(".table-card");
+      const targetCard = e.target.closest?.(".table-card");
       if (!targetCard) return;
       openLinkDraft(sourceId, targetCard.dataset.id);
     });
@@ -16353,9 +16360,15 @@
     function updateEmptyStateOverlay() {
       const shouldShow = isEffectivelyEmpty(tables) && !state.editMode && isStagingEmpty(state.staging);
       dom2.emptyState.classList.toggle("is-visible", shouldShow);
-      [dom2.sidebar, dom2.canvasWrap, dom2.legend, dom2.healthPanel, dom2.zoomControls].forEach((el) => {
-        el.toggleAttribute("inert", shouldShow);
+      updateInertAreas();
+    }
+    function updateInertAreas() {
+      const isCovered = dom2.emptyState.classList.contains("is-visible");
+      [dom2.sidebar, dom2.legend, dom2.healthPanel, dom2.zoomControls].forEach((el) => {
+        el.toggleAttribute("inert", isCovered);
       });
+      dom2.canvasWrap.toggleAttribute("inert", isCovered || state.isSubmitting);
+      dom2.editModeBanner.toggleAttribute("inert", state.isSubmitting);
     }
     function updateStagingToolbar() {
       const empty2 = isStagingEmpty(state.staging);
@@ -16388,7 +16401,7 @@
     bindPanelToggle(dom2.legend, dom2.legendToggle);
     bindPanelToggle(dom2.healthPanel, dom2.healthToggle);
     updateStats();
-    Object.assign(app, { updateStats, updateEmptyStateOverlay, updateStagingToolbar });
+    Object.assign(app, { updateStats, updateEmptyStateOverlay, updateInertAreas, updateStagingToolbar });
   }
 
   // src/data/gristTypeMapping.js
@@ -16714,6 +16727,7 @@ ${summary}`,
       if (!tableActions.length) return { fields: staging.fields, tableNames: {} };
       const { tableRows: beforeRows } = await fetchRawGristMetadata();
       await applyActionsToGrist(tableActions);
+      progress.hasNewTables = true;
       progress.phase = "relecture";
       const { tableRows: afterRows } = await fetchRawGristMetadata();
       const tableNames = resolveStagedTableNames(staging.tables, beforeRows, afterRows);
@@ -16739,6 +16753,7 @@ ${summary}`,
       const columnActions = buildAddColumnActions({ fields });
       if (columnActions.length) await applyActionsToGrist(columnActions);
       state.staging = createStagingState();
+      progress.phase = "affichage";
       const warning = await writeExtraSettings(fields);
       await refreshFromGrist();
       return submitReport(findMissingSchemaItems({ tables: staging.tables, fields }, tables, tableNames), warning);
@@ -16750,9 +16765,9 @@ ${summary}`,
       const parts = [];
       if (missingTables.length) parts.push(`tables : ${missingTables.join(", ")}`);
       if (missingFields.length) parts.push(`champs : ${missingFields.join(", ")}`);
-      return `Sch\xE9ma envoy\xE9, mais certains \xE9l\xE9ments n'apparaissent pas tels quels (${parts.join(" ; ")}) \u2014 v\xE9rifie dans Grist.`;
+      return `Sch\xE9ma envoy\xE9, mais certains \xE9l\xE9ments n'apparaissent pas tels quels (${parts.join(" ; ")}) \u2014 v\xE9rifie dans Grist.${warning}`;
     }
-    function failureReport(phase, err2) {
+    function failureReport({ phase, hasNewTables }, err2) {
       const message = err2 && err2.message ? err2.message : err2;
       if (phase === "tables") {
         return `\xC9chec de la cr\xE9ation des tables : ${message} \u2014 le brouillon est conserv\xE9, rien n'a \xE9t\xE9 \xE9crit.`;
@@ -16760,29 +16775,33 @@ ${summary}`,
       if (phase === "relecture") {
         return `Les tables ont \xE9t\xE9 cr\xE9\xE9es, mais le document n'a pas pu \xEAtre relu : ${message}. Recharge le widget avant de continuer : valider de nouveau cr\xE9erait ces tables en double.`;
       }
-      return `Les tables ont \xE9t\xE9 cr\xE9\xE9es, mais l'ajout des colonnes a \xE9chou\xE9 : ${message} \u2014 le brouillon des champs est conserv\xE9, tu peux r\xE9essayer.`;
+      if (phase === "affichage") {
+        return `Le sch\xE9ma a bien \xE9t\xE9 cr\xE9\xE9 dans Grist, mais l'affichage n'a pas pu \xEAtre mis \xE0 jour : ${message}. Recharge le widget pour le voir.`;
+      }
+      const start = hasNewTables ? "Les tables ont \xE9t\xE9 cr\xE9\xE9es, mais l'ajout" : "L'ajout";
+      return `${start} des colonnes a \xE9chou\xE9 : ${message} \u2014 le brouillon des champs est conserv\xE9, tu peux r\xE9essayer.`;
     }
-    let isSubmitting = false;
     async function submitSchema() {
-      if (isSubmitting) return;
+      if (state.isSubmitting) return;
       if (!isLiveGrist) {
         simulateSubmit();
         return;
       }
-      isSubmitting = true;
+      state.isSubmitting = true;
+      app.updateInertAreas();
       dom2.commitSchemaBtn.disabled = true;
       dom2.discardStagingBtn.disabled = true;
-      const progress = { phase: "tables" };
+      const progress = { phase: "tables", hasNewTables: false };
       try {
         app.showToast(await writeSchema(state.staging, progress));
       } catch (err2) {
-        app.showToast(failureReport(progress.phase, err2));
-        if (progress.phase === "champs") {
+        app.showToast(failureReport(progress, err2));
+        if (progress.phase === "champs" || progress.phase === "affichage") {
           await refreshFromGrist().catch(() => {
           });
         }
       } finally {
-        isSubmitting = false;
+        state.isSubmitting = false;
         dom2.commitSchemaBtn.disabled = false;
         dom2.discardStagingBtn.disabled = false;
         app.renderAll();
@@ -17015,7 +17034,6 @@ ${summary}`,
     });
     app.renderAll();
     app.fitWhenReady();
-    return { state, setFocus: app.setFocus };
   }
 
   // src/data/resolveSource.js

@@ -46,7 +46,7 @@
           Mode édition
         </button>
         <div class="mode-toggle">
-          <!-- aria-pressed : annonce le mode actif (mis à jour par setShowAll dans app.js) -->
+          <!-- aria-pressed : annonce le mode actif (mis à jour par setShowAll dans app/display.js) -->
           <button id="mode-focus" type="button" class="active" aria-pressed="true">Mode focus</button>
           <button id="mode-all" type="button" aria-pressed="false">Toutes les liaisons</button>
         </div>
@@ -54,7 +54,7 @@
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10a6 6 0 1 1 1.8 4.3M4 10V6m0 4h4"/></svg>
           Réinitialiser
         </button>
-        <!-- Télécharge ce qu'on regarde : focus ou modèle entier (voir updateDownloadButton dans app.js) -->
+        <!-- Télécharge ce qu'on regarde : focus ou modèle entier (voir updateDownloadButton dans app/downloadPdf.js) -->
         <button class="icon-btn" id="download-pdf" type="button" disabled title="Choisissez une table, ou passez sur « Toutes les liaisons »" aria-label="Télécharger en PDF">
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v9m0 0-3.5-3.5M10 12l3.5-3.5M4 16h12"/></svg>
           Télécharger

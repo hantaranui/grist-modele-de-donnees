@@ -35,7 +35,7 @@ export function setupSchemaSubmit(app) {
     });
   }
 
-  // Simulation hors document Grist (développement local sans iframe) :
+  // Simulation hors de Grist (démonstration publiée ou développement local) :
   // applique le brouillon aux données locales et rafraîchit l'affichage,
   // sans rien écrire réellement nulle part.
   function applyStagingLocally(staging) {
@@ -104,6 +104,7 @@ export function setupSchemaSubmit(app) {
     const { tableRows: beforeRows } = await fetchRawGristMetadata();
     await applyActionsToGrist(tableActions);
     // Les tables existent : une erreur à partir d'ici n'est plus « rien n'a été écrit ».
+    progress.hasNewTables = true;
     progress.phase = "relecture";
     const { tableRows: afterRows } = await fetchRawGristMetadata();
     const tableNames = resolveStagedTableNames(staging.tables, beforeRows, afterRows);
@@ -156,6 +157,7 @@ export function setupSchemaSubmit(app) {
     // l'étape 3 ci-dessous (réglage cosmétique de la colonne affichée,
     // pas une donnée qui pourrait se retrouver en double si on retentait).
     state.staging = createStagingState();
+    progress.phase = "affichage";
 
     const warning = await writeExtraSettings(fields);
     await refreshFromGrist();
@@ -169,10 +171,10 @@ export function setupSchemaSubmit(app) {
     const parts = [];
     if (missingTables.length) parts.push(`tables : ${missingTables.join(", ")}`);
     if (missingFields.length) parts.push(`champs : ${missingFields.join(", ")}`);
-    return `Schéma envoyé, mais certains éléments n'apparaissent pas tels quels (${parts.join(" ; ")}) — vérifie dans Grist.`;
+    return `Schéma envoyé, mais certains éléments n'apparaissent pas tels quels (${parts.join(" ; ")}) — vérifie dans Grist.${warning}`;
   }
 
-  function failureReport(phase, err) {
+  function failureReport({ phase, hasNewTables }, err) {
     const message = err && err.message ? err.message : err;
     if (phase === "tables") {
       return `Échec de la création des tables : ${message} — le brouillon est conservé, rien n'a été écrit.`;
@@ -180,33 +182,36 @@ export function setupSchemaSubmit(app) {
     if (phase === "relecture") {
       return `Les tables ont été créées, mais le document n'a pas pu être relu : ${message}. Recharge le widget avant de continuer : valider de nouveau créerait ces tables en double.`;
     }
-    return `Les tables ont été créées, mais l'ajout des colonnes a échoué : ${message} — le brouillon des champs est conservé, tu peux réessayer.`;
+    if (phase === "affichage") {
+      return `Le schéma a bien été créé dans Grist, mais l'affichage n'a pas pu être mis à jour : ${message}. Recharge le widget pour le voir.`;
+    }
+    const start = hasNewTables ? "Les tables ont été créées, mais l'ajout" : "L'ajout";
+    return `${start} des colonnes a échoué : ${message} — le brouillon des champs est conservé, tu peux réessayer.`;
   }
 
-  let isSubmitting = false; // vrai pendant l'envoi, pour ne jamais envoyer le schéma deux fois
-
   async function submitSchema() {
-    if (isSubmitting) return;
+    if (state.isSubmitting) return;
     if (!isLiveGrist) {
       simulateSubmit();
       return;
     }
 
-    isSubmitting = true;
+    state.isSubmitting = true;
+    app.updateInertAreas();
     dom.commitSchemaBtn.disabled = true;
     dom.discardStagingBtn.disabled = true;
-    const progress = { phase: "tables" };
+    const progress = { phase: "tables", hasNewTables: false };
     try {
       app.showToast(await writeSchema(state.staging, progress));
     } catch (err) {
-      app.showToast(failureReport(progress.phase, err));
-      if (progress.phase === "champs") {
-        // En cas d'échec, tant pis pour l'affichage immédiat des nouvelles tables
-        // (elles sont bien réelles) : un rechargement manuel les montrera.
+      app.showToast(failureReport(progress, err));
+      if (progress.phase === "champs" || progress.phase === "affichage") {
+        // Nouvel essai pour montrer ce qui a été créé. S'il échoue aussi, tant pis :
+        // un rechargement manuel le montrera.
         await refreshFromGrist().catch(() => {});
       }
     } finally {
-      isSubmitting = false;
+      state.isSubmitting = false;
       dom.commitSchemaBtn.disabled = false;
       dom.discardStagingBtn.disabled = false;
       app.renderAll();

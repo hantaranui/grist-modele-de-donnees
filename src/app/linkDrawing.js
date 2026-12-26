@@ -63,7 +63,8 @@ export function setupLinkDrawing(app) {
     const { sourceId, path } = linkDragState;
     path.remove();
     linkDragState = null;
-    const targetCard = e.target.closest(".table-card");
+    // Hors de la fenêtre, l'élément visé peut être la page entière, sans « closest ».
+    const targetCard = e.target.closest?.(".table-card");
     if (!targetCard) return; // relâché en dehors d'une carte : annulation silencieuse
     openLinkDraft(sourceId, targetCard.dataset.id);
   });
