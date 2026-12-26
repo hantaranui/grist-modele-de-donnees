@@ -68,6 +68,7 @@ You need Node.js 18, 20, or 22 and later.
 
 - `index.html`: the widget page.
 - `src/`: the source code and styles.
+  - `src/app.js` starts the widget; `src/app/` holds one part per file: display, zoom, focus, search, panning, edit mode, submission, PDF.
   - `src/data/`: reading from and writing to Grist, demo data.
   - `src/render/`: on-screen display and PDF.
 - `tests/`: the tests.

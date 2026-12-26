@@ -68,6 +68,7 @@ Il vous faut Node.js 18, 20, ou 22 et plus.
 
 - `index.html` : la page du widget.
 - `src/` : le code source et les styles.
+  - `src/app.js` démarre le widget ; `src/app/` contient une partie par fichier : affichage, zoom, focus, recherche, déplacement, mode édition, validation, PDF.
   - `src/data/` : lecture et écriture dans Grist, données de démonstration.
   - `src/render/` : affichage à l'écran et PDF.
 - `tests/` : les tests.

@@ -183,6 +183,15 @@
     return positions;
   }
 
+  // src/data/referenceIntegrity.js
+  function markBrokenReferences(tables) {
+    const existingIds = new Set(tables.map((t2) => t2.id));
+    return tables.map((t2) => ({
+      ...t2,
+      fields: t2.fields.map((f2) => f2.ref && !existingIds.has(f2.ref) ? { ...f2, brokenRef: true } : f2)
+    }));
+  }
+
   // src/constants.js
   var TYPE_LABELS = {
     text: "Texte",
@@ -221,6 +230,246 @@
   var CARD_W = 232;
   var HEADER_H = 38;
   var ROW_H = 27;
+
+  // src/data/staging.js
+  function createStagingState() {
+    return { tables: [], fields: [] };
+  }
+  function isStagingEmpty(staging) {
+    return staging.tables.length === 0 && staging.fields.length === 0;
+  }
+  function isStagedTableName(staging, id) {
+    return staging.tables.some((t2) => t2.name === id);
+  }
+  function ownerOf(staging, tableId) {
+    return { kind: isStagedTableName(staging, tableId) ? "staged" : "real", id: tableId };
+  }
+  function sameOwner(a2, b2) {
+    return a2.kind === b2.kind && a2.id === b2.id;
+  }
+  function sameRef(a2, b2) {
+    if (!a2 || !b2) return false;
+    return a2.kind === b2.kind && a2.id === b2.id;
+  }
+  function addStagedTable(staging, name, group = "Brouillon") {
+    return { ...staging, tables: [...staging.tables, { name, group }] };
+  }
+  function removeStagedTable(staging, name) {
+    const owner = { kind: "staged", id: name };
+    return {
+      ...staging,
+      tables: staging.tables.filter((t2) => t2.name !== name),
+      fields: staging.fields.filter((f2) => !sameOwner(f2.owner, owner) && !sameRef(f2.ref, owner))
+    };
+  }
+  function addStagedField(staging, owner, { name, type, choices, ref, displayField }) {
+    return {
+      ...staging,
+      fields: [
+        ...staging.fields,
+        { owner, name, type, choices: choices || [], ref: ref || null, displayField: displayField || null }
+      ]
+    };
+  }
+  function removeStagedField(staging, owner, name) {
+    return {
+      ...staging,
+      fields: staging.fields.filter((f2) => !(sameOwner(f2.owner, owner) && f2.name === name))
+    };
+  }
+  function stagedFieldsForOwner(staging, ownerKind, ownerId) {
+    return staging.fields.filter((f2) => f2.owner.kind === ownerKind && f2.owner.id === ownerId);
+  }
+  function stagedFieldCount(staging) {
+    return staging.fields.length;
+  }
+  function stagedLinkCount(staging) {
+    return staging.fields.filter((f2) => f2.ref).length;
+  }
+  function validateNewTableName(staging, tables, name) {
+    const trimmed = String(name || "").trim();
+    if (!trimmed) return "Le nom de la table ne peut pas \xEAtre vide.";
+    if (tables.some((t2) => t2.id === trimmed)) return `Une table \xAB ${trimmed} \xBB existe d\xE9j\xE0 dans le document.`;
+    if (isStagedTableName(staging, trimmed)) return `Une table \xAB ${trimmed} \xBB est d\xE9j\xE0 en brouillon.`;
+    return null;
+  }
+  function validateNewFieldName(staging, tables, owner, name) {
+    const trimmed = String(name || "").trim();
+    if (!trimmed) return "Le nom du champ ne peut pas \xEAtre vide.";
+    if (owner.kind === "real") {
+      const table = tables.find((t2) => t2.id === owner.id);
+      if (table && table.fields.some((f2) => f2.name === trimmed)) {
+        return `Un champ \xAB ${trimmed} \xBB existe d\xE9j\xE0 dans \xAB ${owner.id} \xBB.`;
+      }
+    }
+    if (stagedFieldsForOwner(staging, owner.kind, owner.id).some((f2) => f2.name === trimmed)) {
+      return `Un champ \xAB ${trimmed} \xBB est d\xE9j\xE0 en brouillon dans \xAB ${owner.id} \xBB.`;
+    }
+    return null;
+  }
+  function resolveStagedFieldReferences(fields, resolvedTableNames) {
+    const resolveRef = (ref) => {
+      if (ref && ref.kind === "staged" && resolvedTableNames[ref.id]) {
+        return { kind: "real", id: resolvedTableNames[ref.id] };
+      }
+      return ref;
+    };
+    return fields.map((f2) => ({
+      ...f2,
+      owner: resolveRef(f2.owner),
+      ref: f2.ref ? resolveRef(f2.ref) : f2.ref
+    }));
+  }
+  function buildSchemaSummaryText(staging) {
+    const lines = [];
+    staging.tables.forEach((t2) => {
+      lines.push(`+ Table \xAB ${t2.name} \xBB`);
+    });
+    staging.fields.forEach((f2) => {
+      const typeLabel = TYPE_LABELS[f2.type] || f2.type;
+      const target = f2.ref ? ` \u2192 ${f2.ref.id}` : "";
+      const displayPart = f2.ref && f2.displayField ? ` (affiche : ${f2.displayField})` : "";
+      const choicesPart = f2.choices && f2.choices.length ? ` (${f2.choices.join(", ")})` : "";
+      lines.push(`+ Champ \xAB ${f2.name} \xBB (${typeLabel}${target}${displayPart}${choicesPart}) dans \xAB ${f2.owner.id} \xBB`);
+    });
+    return lines.join("\n");
+  }
+
+  // src/state.js
+  function createState(tables) {
+    return {
+      focused: null,
+      showAll: false,
+      search: "",
+      hoveredConn: null,
+      zoom: 1,
+      // Mode édition : désactivé par défaut à chaque ouverture du widget. On
+      // est en lecture par défaut, et l'édition demande une activation
+      // explicite : aucune interaction de création n'est possible tant que ce
+      // n'est pas true.
+      editMode: false,
+      // Brouillon de schéma (tables/champs/liaisons pas encore écrits dans
+      // Grist) — voir data/staging.js et data/displayModel.js.
+      staging: createStagingState(),
+      // Mode focus rangé : positions propres au focus (null hors focus).
+      // state.positions n'est JAMAIS modifié par le focus : c'est ce qui permet
+      // de retrouver les cartes (déplacements à la main compris) à la sortie.
+      focusPositions: null,
+      // Tables liées résumées pendant ce focus : choisi à l'entrée (vrai/faux),
+      // identique jusqu'à la sortie du focus (remis à false hors focus).
+      focusSummarized: false,
+      // Tables résumées que l'on a dépliées (ensemble d'identifiants de tables).
+      // Vidé quand on change de focus ou qu'on le quitte.
+      expandedIds: /* @__PURE__ */ new Set(),
+      // Zoom et défilement d'avant le premier focus (null hors focus).
+      // Passer d'un focus à un autre ne remplace pas cette mémoire.
+      focusMemory: null,
+      // Résultats de recherche affichés : null, ou { query, isSummarized, positions }.
+      // state.positions n'est JAMAIS modifié par la recherche.
+      searchView: null,
+      // Zoom et défilement d'avant la recherche (null hors recherche).
+      searchMemory: null,
+      defaultPositions: defaultPositions(tables),
+      positions: defaultPositions(tables)
+    };
+  }
+  function resetPositions(state) {
+    state.positions = JSON.parse(JSON.stringify(state.defaultPositions));
+    return state.positions;
+  }
+
+  // src/render/toast.js
+  function createToast(toastEl) {
+    let timer = null;
+    return function showToast(message) {
+      toastEl.textContent = message;
+      toastEl.classList.add("is-visible");
+      clearTimeout(timer);
+      timer = setTimeout(() => toastEl.classList.remove("is-visible"), 6e3);
+    };
+  }
+
+  // src/escapeHtml.js
+  var ESCAPE_MAP = {
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  };
+  function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, (ch) => ESCAPE_MAP[ch]);
+  }
+
+  // src/render/tooltip.js
+  function tooltipContent(field, tableName) {
+    let extraHTML = "";
+    if (field.description) {
+      extraHTML += `<div class="t-description">${escapeHtml(field.description)}</div>`;
+    }
+    if (field.ref) {
+      extraHTML += `<div class="t-label" style="margin-top:6px;">Cible</div><div class="mono">${escapeHtml(field.ref)}</div>`;
+      if (field.brokenRef) {
+        extraHTML += `<div class="t-broken">\u26A0 Cette table n'existe plus dans le document</div>`;
+      }
+      if (field.displayColumn) {
+        extraHTML += `<div class="t-display-col">${escapeHtml(field.displayColumn)}</div>`;
+      }
+    }
+    if (field.formula) {
+      extraHTML += `<div class="t-label" style="margin-top:6px;">Formule</div><div class="t-formula">${escapeHtml(field.formula)}</div>`;
+    }
+    return {
+      tableName: tableName || "",
+      name: field.name,
+      typeLabel: TYPE_LABELS[field.type] || field.type,
+      extraHTML
+    };
+  }
+  function tableTooltipContent(table) {
+    const extraHTML = table.description ? `<div class="t-description">${escapeHtml(table.description)}</div>` : "";
+    return { tableName: "", name: table.id, typeLabel: "", extraHTML };
+  }
+  function tooltipPosition(cursor, tooltipRect, viewport, pad = 14) {
+    let x3 = cursor.x + pad;
+    let y2 = cursor.y + pad;
+    if (x3 + tooltipRect.width > viewport.width - 10) x3 = cursor.x - tooltipRect.width - pad;
+    if (y2 + tooltipRect.height > viewport.height - 10) y2 = cursor.y - tooltipRect.height - pad;
+    return { x: x3, y: y2 };
+  }
+  function createTooltipController(tooltipEl, tableEl, nameEl, typeEl, extraEl) {
+    function show(field, tableName) {
+      const content = tooltipContent(field, tableName);
+      tableEl.textContent = content.tableName;
+      nameEl.textContent = content.name;
+      typeEl.textContent = content.typeLabel;
+      extraEl.innerHTML = content.extraHTML;
+      tooltipEl.classList.add("is-visible");
+    }
+    function showTable(table) {
+      if (!table.description) return;
+      const content = tableTooltipContent(table);
+      tableEl.textContent = content.tableName;
+      nameEl.textContent = content.name;
+      typeEl.textContent = content.typeLabel;
+      extraEl.innerHTML = content.extraHTML;
+      tooltipEl.classList.add("is-visible");
+    }
+    function move(event) {
+      const rect = tooltipEl.getBoundingClientRect();
+      const pos = tooltipPosition(
+        { x: event.clientX, y: event.clientY },
+        rect,
+        { width: window.innerWidth, height: window.innerHeight }
+      );
+      tooltipEl.style.left = `${pos.x}px`;
+      tooltipEl.style.top = `${pos.y}px`;
+    }
+    function hide() {
+      tooltipEl.classList.remove("is-visible");
+    }
+    return { show, showTable, move, hide };
+  }
 
   // src/layout.js
   var GAP_X = 40;
@@ -402,193 +651,25 @@
     return counts;
   }
 
-  // src/data/referenceIntegrity.js
-  function markBrokenReferences(tables) {
-    const existingIds = new Set(tables.map((t2) => t2.id));
-    return tables.map((t2) => ({
-      ...t2,
-      fields: t2.fields.map((f2) => f2.ref && !existingIds.has(f2.ref) ? { ...f2, brokenRef: true } : f2)
+  // src/data/displayModel.js
+  function toDisplayField(f2) {
+    const field = { name: f2.name, type: f2.type, isStaged: true };
+    if (f2.ref) field.ref = f2.ref.id;
+    if (f2.choices && f2.choices.length) field.choices = f2.choices;
+    return field;
+  }
+  function buildDisplayTables(tables, staging) {
+    const realDisplay = tables.map((t2) => {
+      const stagedOwnFields = stagedFieldsForOwner(staging, "real", t2.id).map(toDisplayField);
+      return stagedOwnFields.length ? { ...t2, fields: [...t2.fields, ...stagedOwnFields] } : t2;
+    });
+    const stagedDisplay = staging.tables.map((t2) => ({
+      id: t2.name,
+      group: t2.group,
+      isStaged: true,
+      fields: stagedFieldsForOwner(staging, "staged", t2.name).map(toDisplayField)
     }));
-  }
-
-  // src/data/documentState.js
-  function isUntouchedField(field) {
-    return Boolean(field.isGeneric || field.isEmptyColumn && field.type === "text");
-  }
-  function isEffectivelyEmpty(tables) {
-    if (tables.length === 0) return true;
-    if (tables.length > 1) return false;
-    const [table] = tables;
-    return !table.description && table.fields.every((f2) => isUntouchedField(f2) && /^[A-Z]$/.test(f2.name));
-  }
-
-  // src/data/health.js
-  function isUntouchedTable(table) {
-    if (table.fields.length !== 3) return false;
-    const names = table.fields.map((f2) => f2.name).sort().join(",");
-    if (names !== "A,B,C") return false;
-    return table.fields.every((f2) => isUntouchedField(f2));
-  }
-  function computeModelHealth(tables) {
-    const genericFields = [];
-    const brokenRefFields = [];
-    const rowIdDisplayFields = [];
-    const emptyColumnFields = [];
-    const untouchedTables = [];
-    tables.forEach((t2) => {
-      t2.fields.forEach((f2) => {
-        if (f2.isGeneric) genericFields.push({ table: t2.id, field: f2.name });
-        if (f2.brokenRef) brokenRefFields.push({ table: t2.id, field: f2.name });
-        if (f2.ref && !f2.displayColumn) rowIdDisplayFields.push({ table: t2.id, field: f2.name });
-        if (f2.isEmptyColumn) emptyColumnFields.push({ table: t2.id, field: f2.name });
-      });
-      if (isUntouchedTable(t2)) untouchedTables.push(t2.id);
-    });
-    return { genericFields, brokenRefFields, rowIdDisplayFields, emptyColumnFields, untouchedTables };
-  }
-
-  // src/data/staging.js
-  function createStagingState() {
-    return { tables: [], fields: [] };
-  }
-  function isStagingEmpty(staging) {
-    return staging.tables.length === 0 && staging.fields.length === 0;
-  }
-  function isStagedTableName(staging, id) {
-    return staging.tables.some((t2) => t2.name === id);
-  }
-  function sameOwner(a2, b2) {
-    return a2.kind === b2.kind && a2.id === b2.id;
-  }
-  function sameRef(a2, b2) {
-    if (!a2 || !b2) return false;
-    return a2.kind === b2.kind && a2.id === b2.id;
-  }
-  function addStagedTable(staging, name, group = "Brouillon") {
-    return { ...staging, tables: [...staging.tables, { name, group }] };
-  }
-  function removeStagedTable(staging, name) {
-    const owner = { kind: "staged", id: name };
-    return {
-      ...staging,
-      tables: staging.tables.filter((t2) => t2.name !== name),
-      fields: staging.fields.filter((f2) => !sameOwner(f2.owner, owner) && !sameRef(f2.ref, owner))
-    };
-  }
-  function addStagedField(staging, owner, { name, type, choices, ref, displayField }) {
-    return {
-      ...staging,
-      fields: [
-        ...staging.fields,
-        { owner, name, type, choices: choices || [], ref: ref || null, displayField: displayField || null }
-      ]
-    };
-  }
-  function removeStagedField(staging, owner, name) {
-    return {
-      ...staging,
-      fields: staging.fields.filter((f2) => !(sameOwner(f2.owner, owner) && f2.name === name))
-    };
-  }
-  function stagedFieldsForOwner(staging, ownerKind, ownerId) {
-    return staging.fields.filter((f2) => f2.owner.kind === ownerKind && f2.owner.id === ownerId);
-  }
-  function stagedFieldCount(staging) {
-    return staging.fields.length;
-  }
-  function stagedLinkCount(staging) {
-    return staging.fields.filter((f2) => f2.ref).length;
-  }
-  function validateNewTableName(staging, tables, name) {
-    const trimmed = String(name || "").trim();
-    if (!trimmed) return "Le nom de la table ne peut pas \xEAtre vide.";
-    if (tables.some((t2) => t2.id === trimmed)) return `Une table \xAB ${trimmed} \xBB existe d\xE9j\xE0 dans le document.`;
-    if (isStagedTableName(staging, trimmed)) return `Une table \xAB ${trimmed} \xBB est d\xE9j\xE0 en brouillon.`;
-    return null;
-  }
-  function validateNewFieldName(staging, tables, owner, name) {
-    const trimmed = String(name || "").trim();
-    if (!trimmed) return "Le nom du champ ne peut pas \xEAtre vide.";
-    if (owner.kind === "real") {
-      const table = tables.find((t2) => t2.id === owner.id);
-      if (table && table.fields.some((f2) => f2.name === trimmed)) {
-        return `Un champ \xAB ${trimmed} \xBB existe d\xE9j\xE0 dans \xAB ${owner.id} \xBB.`;
-      }
-    }
-    if (stagedFieldsForOwner(staging, owner.kind, owner.id).some((f2) => f2.name === trimmed)) {
-      return `Un champ \xAB ${trimmed} \xBB est d\xE9j\xE0 en brouillon dans \xAB ${owner.id} \xBB.`;
-    }
-    return null;
-  }
-  function resolveStagedFieldReferences(fields, resolvedTableNames) {
-    const resolveRef = (ref) => {
-      if (ref && ref.kind === "staged" && resolvedTableNames[ref.id]) {
-        return { kind: "real", id: resolvedTableNames[ref.id] };
-      }
-      return ref;
-    };
-    return fields.map((f2) => ({
-      ...f2,
-      owner: resolveRef(f2.owner),
-      ref: f2.ref ? resolveRef(f2.ref) : f2.ref
-    }));
-  }
-  function buildSchemaSummaryText(staging) {
-    const lines = [];
-    staging.tables.forEach((t2) => {
-      lines.push(`+ Table \xAB ${t2.name} \xBB`);
-    });
-    staging.fields.forEach((f2) => {
-      const typeLabel = TYPE_LABELS[f2.type] || f2.type;
-      const target = f2.ref ? ` \u2192 ${f2.ref.id}` : "";
-      const displayPart = f2.ref && f2.displayField ? ` (affiche : ${f2.displayField})` : "";
-      const choicesPart = f2.choices && f2.choices.length ? ` (${f2.choices.join(", ")})` : "";
-      lines.push(`+ Champ \xAB ${f2.name} \xBB (${typeLabel}${target}${displayPart}${choicesPart}) dans \xAB ${f2.owner.id} \xBB`);
-    });
-    return lines.join("\n");
-  }
-
-  // src/state.js
-  function createState(tables) {
-    return {
-      focused: null,
-      showAll: false,
-      search: "",
-      hoveredConn: null,
-      zoom: 1,
-      // Mode édition : désactivé par défaut à chaque ouverture du widget. On
-      // est en lecture par défaut, et l'édition demande une activation
-      // explicite : aucune interaction de création n'est possible tant que ce
-      // n'est pas true.
-      editMode: false,
-      // Brouillon de schéma (tables/champs/liaisons pas encore écrits dans
-      // Grist) — voir data/staging.js et data/displayModel.js.
-      staging: createStagingState(),
-      // Mode focus rangé : positions propres au focus (null hors focus).
-      // state.positions n'est JAMAIS modifié par le focus : c'est ce qui permet
-      // de retrouver les cartes (déplacements à la main compris) à la sortie.
-      focusPositions: null,
-      // Tables liées résumées pendant ce focus : choisi à l'entrée (vrai/faux),
-      // identique jusqu'à la sortie du focus (remis à false hors focus).
-      focusSummarized: false,
-      // Tables résumées que l'on a dépliées (ensemble d'identifiants de tables).
-      // Vidé quand on change de focus ou qu'on le quitte.
-      expandedIds: /* @__PURE__ */ new Set(),
-      // Zoom et défilement d'avant le premier focus (null hors focus).
-      // Passer d'un focus à un autre ne remplace pas cette mémoire.
-      focusMemory: null,
-      // Résultats de recherche affichés : null, ou { query, isSummarized, positions }.
-      // state.positions n'est JAMAIS modifié par la recherche.
-      searchView: null,
-      // Zoom et défilement d'avant la recherche (null hors recherche).
-      searchMemory: null,
-      defaultPositions: defaultPositions(tables),
-      positions: defaultPositions(tables)
-    };
-  }
-  function resetPositions(state) {
-    state.positions = JSON.parse(JSON.stringify(state.defaultPositions));
-    return state.positions;
+    return [...realDisplay, ...stagedDisplay];
   }
 
   // src/icons.js
@@ -616,216 +697,6 @@
     }
     const shape = PATH_ICONS[name] || PATH_ICONS.ref;
     return `<svg class="ficon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" ${extraAttrs}>${shape}</svg>`;
-  }
-
-  // src/render/legend.js
-  var LEGEND_TYPES = [
-    ["text", "Texte"],
-    ["numeric", "Num\xE9rique"],
-    ["int", "Entier"],
-    ["bool", "Bool\xE9en"],
-    ["date", "Date"],
-    ["datetime", "Date et heure"],
-    ["choice", "Choix unique"],
-    ["choicelist", "Choix multiple"],
-    ["attachment", "Pi\xE8ce jointe"]
-  ];
-  function renderLegend(legendBody) {
-    legendBody.innerHTML = "";
-    LEGEND_TYPES.forEach(([type, label]) => {
-      legendBody.insertAdjacentHTML("beforeend", `<div class="legend-item">${icon(type)}<span>${label}</span></div>`);
-    });
-    legendBody.insertAdjacentHTML(
-      "beforeend",
-      `<div class="legend-item ref">${icon("ref")}<span>R\xE9f\xE9rence</span></div>`
-    );
-    legendBody.insertAdjacentHTML(
-      "beforeend",
-      `<div class="legend-item ref">${icon("reflist")}<span>R\xE9f\xE9rence multiple</span></div>`
-    );
-    legendBody.insertAdjacentHTML(
-      "beforeend",
-      `<div class="legend-item"><span class="ftag" style="position:static">\u0192x</span><span>Formule</span></div>`
-    );
-    legendBody.insertAdjacentHTML(
-      "beforeend",
-      `<div class="legend-item legend-star">
-      <span class="star-sample" aria-hidden="true"><i></i><i></i></span>
-      <span>Plus l'\xE9toile est grande, plus la table a de liaisons</span>
-    </div>`
-    );
-  }
-
-  // src/render/health.js
-  function plural(count) {
-    return count > 1 ? "s" : "";
-  }
-  function appendItemList(section, items, onJump) {
-    if (items.length === 0) return;
-    const list = document.createElement("div");
-    list.className = "health-item-list";
-    items.forEach((item) => {
-      const isTableOnly = typeof item === "string";
-      const tableId = isTableOnly ? item : item.table;
-      const fieldName = isTableOnly ? null : item.field;
-      const chip = document.createElement("button");
-      chip.className = "health-item-chip";
-      if (fieldName) {
-        const fieldEl = document.createElement("span");
-        fieldEl.className = "chip-field";
-        fieldEl.textContent = fieldName;
-        const tableEl = document.createElement("span");
-        tableEl.className = "chip-table";
-        tableEl.textContent = tableId;
-        chip.appendChild(fieldEl);
-        chip.appendChild(tableEl);
-      } else {
-        chip.textContent = tableId;
-      }
-      chip.addEventListener("click", () => onJump(tableId, fieldName));
-      list.appendChild(chip);
-    });
-    section.appendChild(list);
-  }
-  function renderIndicator(bodyEl, count, label, items, onJump) {
-    const section = document.createElement("div");
-    section.className = "health-indicator";
-    section.innerHTML = `<div class="health-count">${count}</div><div class="health-label">${label}</div>`;
-    appendItemList(section, items, onJump);
-    bodyEl.appendChild(section);
-  }
-  function renderHealthPanel(bodyEl, health, onJump) {
-    bodyEl.innerHTML = "";
-    renderIndicator(
-      bodyEl,
-      health.genericFields.length,
-      `colonne${plural(health.genericFields.length)} en type g\xE9n\xE9rique (Any) non finalis\xE9${plural(health.genericFields.length)}`,
-      health.genericFields,
-      onJump
-    );
-    renderIndicator(
-      bodyEl,
-      health.brokenRefFields.length,
-      `r\xE9f\xE9rence${plural(health.brokenRefFields.length)} cass\xE9e${plural(health.brokenRefFields.length)} (table cible supprim\xE9e)`,
-      health.brokenRefFields,
-      onJump
-    );
-    renderIndicator(
-      bodyEl,
-      health.rowIdDisplayFields.length,
-      // "Montrer la colonne : Id de ligne" dans Grist : la référence affiche un
-      // identifiant numérique brut (ex. "Livres[321]") plutôt qu'un champ
-      // représentatif — c'est un réglage bel et bien présent dans Grist, pas
-      // une case vide, d'où ce libellé qui décrit l'effet plutôt qu'un oubli.
-      `r\xE9f\xE9rence${plural(health.rowIdDisplayFields.length)} affichant l'identifiant de ligne brut`,
-      health.rowIdDisplayFields,
-      onJump
-    );
-    renderIndicator(
-      bodyEl,
-      health.emptyColumnFields.length,
-      // Vocabulaire Grist : "Colonne vide" est la nature de colonne d'un champ
-      // ajouté mais jamais tranché entre donnée et formule — ce n'est une
-      // "colonne formule" qu'une fois du code écrit dedans.
-      `colonne${plural(health.emptyColumnFields.length)} encore \xE0 l'\xE9tat "Colonne vide"`,
-      health.emptyColumnFields,
-      onJump
-    );
-    renderIndicator(
-      bodyEl,
-      health.untouchedTables.length,
-      `table${plural(health.untouchedTables.length)} encore \xE0 l'\xE9tat de cr\xE9ation (jamais travaill\xE9e${plural(health.untouchedTables.length)})`,
-      health.untouchedTables,
-      onJump
-    );
-  }
-
-  // src/escapeHtml.js
-  var ESCAPE_MAP = {
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;"
-  };
-  function escapeHtml(value) {
-    return String(value).replace(/[&<>"']/g, (ch) => ESCAPE_MAP[ch]);
-  }
-
-  // src/search.js
-  function fieldMatches(field, q2) {
-    return field.name.toLowerCase().includes(q2) || field.formula && field.formula.toLowerCase().includes(q2) || field.description && field.description.toLowerCase().includes(q2);
-  }
-  function tableSearchResult(table, query) {
-    const q2 = query.trim().toLowerCase();
-    const tableMatch = table.id.toLowerCase().includes(q2) || Boolean(table.description && table.description.toLowerCase().includes(q2));
-    const matchedFields = new Set(q2.length > 0 ? table.fields.filter((f2) => fieldMatches(f2, q2)).map((f2) => f2.name) : []);
-    const dim = q2.length > 0 && !tableMatch && matchedFields.size === 0;
-    return { tableMatch, matchedFields, dim };
-  }
-  function matchingTableIds(tables, query) {
-    if (query.trim() === "") return /* @__PURE__ */ new Set();
-    return new Set(tables.filter((t2) => !tableSearchResult(t2, query).dim).map((t2) => t2.id));
-  }
-  function summarizeMatches(tables, query) {
-    if (query.trim() === "") return tables;
-    return tables.map((t2) => {
-      const { matchedFields, dim } = tableSearchResult(t2, query);
-      if (dim) return t2;
-      const fields = t2.fields.filter((f2) => matchedFields.has(f2.name));
-      const hiddenFieldCount = t2.fields.length - fields.length;
-      if (hiddenFieldCount === 0) return t2;
-      return { ...t2, fields, hiddenFieldCount, totalFieldCount: t2.fields.length };
-    });
-  }
-  function applySearchToCards(canvasContent, tables, query) {
-    const byId2 = new Map(tables.map((t2) => [t2.id, t2]));
-    canvasContent.querySelectorAll(".table-card").forEach((card) => {
-      const table = byId2.get(card.dataset.id);
-      if (!table) return;
-      const { matchedFields, dim } = tableSearchResult(table, query);
-      card.querySelectorAll(".field-row").forEach((row) => {
-        row.classList.toggle("is-match", matchedFields.has(row.dataset.field));
-      });
-      card.style.opacity = dim ? "0.28" : "";
-    });
-  }
-
-  // src/render/sidebar.js
-  function groupTables(tables) {
-    const groups = /* @__PURE__ */ new Map();
-    tables.forEach((t2) => {
-      if (!groups.has(t2.group)) groups.set(t2.group, []);
-      groups.get(t2.group).push(t2);
-    });
-    return groups;
-  }
-  function renderSidebar(sidebarEl, tables, focusedId, onSelect, orphanIds = /* @__PURE__ */ new Set()) {
-    sidebarEl.innerHTML = "";
-    groupTables(tables).forEach((groupTables_, groupName) => {
-      const wrap = document.createElement("div");
-      wrap.className = "sidebar-group";
-      wrap.innerHTML = `<div class="sidebar-group-label">${escapeHtml(groupName)}</div>`;
-      groupTables_.forEach((t2) => {
-        const row = document.createElement("div");
-        row.className = "sidebar-row";
-        if (t2.id === focusedId) row.classList.add("is-focused");
-        row.dataset.table = t2.id;
-        const orphanMark = orphanIds.has(t2.id) ? '<span class="orphan-dot" title="Aucune liaison entrante ni sortante">\u25CF</span>' : "";
-        row.innerHTML = `<span class="name">${escapeHtml(t2.id)}</span>${orphanMark}<span class="count">${t2.fields.length}</span>`;
-        row.addEventListener("click", () => onSelect(t2.id));
-        wrap.appendChild(row);
-      });
-      sidebarEl.appendChild(wrap);
-    });
-  }
-  function applySidebarSearch(sidebarEl, tables, query) {
-    const byId2 = new Map(tables.map((t2) => [t2.id, t2]));
-    sidebarEl.querySelectorAll(".sidebar-row").forEach((row) => {
-      const table = byId2.get(row.dataset.table);
-      const { dim } = tableSearchResult(table, query);
-      row.classList.toggle("is-dim", dim);
-    });
   }
 
   // src/render/cards.js
@@ -1013,6 +884,82 @@
     });
   }
 
+  // src/search.js
+  function fieldMatches(field, q2) {
+    return field.name.toLowerCase().includes(q2) || field.formula && field.formula.toLowerCase().includes(q2) || field.description && field.description.toLowerCase().includes(q2);
+  }
+  function tableSearchResult(table, query) {
+    const q2 = query.trim().toLowerCase();
+    const tableMatch = table.id.toLowerCase().includes(q2) || Boolean(table.description && table.description.toLowerCase().includes(q2));
+    const matchedFields = new Set(q2.length > 0 ? table.fields.filter((f2) => fieldMatches(f2, q2)).map((f2) => f2.name) : []);
+    const dim = q2.length > 0 && !tableMatch && matchedFields.size === 0;
+    return { tableMatch, matchedFields, dim };
+  }
+  function matchingTableIds(tables, query) {
+    if (query.trim() === "") return /* @__PURE__ */ new Set();
+    return new Set(tables.filter((t2) => !tableSearchResult(t2, query).dim).map((t2) => t2.id));
+  }
+  function summarizeMatches(tables, query) {
+    if (query.trim() === "") return tables;
+    return tables.map((t2) => {
+      const { matchedFields, dim } = tableSearchResult(t2, query);
+      if (dim) return t2;
+      const fields = t2.fields.filter((f2) => matchedFields.has(f2.name));
+      const hiddenFieldCount = t2.fields.length - fields.length;
+      if (hiddenFieldCount === 0) return t2;
+      return { ...t2, fields, hiddenFieldCount, totalFieldCount: t2.fields.length };
+    });
+  }
+  function applySearchToCards(canvasContent, tables, query) {
+    const byId2 = new Map(tables.map((t2) => [t2.id, t2]));
+    canvasContent.querySelectorAll(".table-card").forEach((card) => {
+      const table = byId2.get(card.dataset.id);
+      if (!table) return;
+      const { matchedFields, dim } = tableSearchResult(table, query);
+      card.querySelectorAll(".field-row").forEach((row) => {
+        row.classList.toggle("is-match", matchedFields.has(row.dataset.field));
+      });
+      card.style.opacity = dim ? "0.28" : "";
+    });
+  }
+
+  // src/render/sidebar.js
+  function groupTables(tables) {
+    const groups = /* @__PURE__ */ new Map();
+    tables.forEach((t2) => {
+      if (!groups.has(t2.group)) groups.set(t2.group, []);
+      groups.get(t2.group).push(t2);
+    });
+    return groups;
+  }
+  function renderSidebar(sidebarEl, tables, focusedId, onSelect, orphanIds = /* @__PURE__ */ new Set()) {
+    sidebarEl.innerHTML = "";
+    groupTables(tables).forEach((groupTables_, groupName) => {
+      const wrap = document.createElement("div");
+      wrap.className = "sidebar-group";
+      wrap.innerHTML = `<div class="sidebar-group-label">${escapeHtml(groupName)}</div>`;
+      groupTables_.forEach((t2) => {
+        const row = document.createElement("div");
+        row.className = "sidebar-row";
+        if (t2.id === focusedId) row.classList.add("is-focused");
+        row.dataset.table = t2.id;
+        const orphanMark = orphanIds.has(t2.id) ? '<span class="orphan-dot" title="Aucune liaison entrante ni sortante">\u25CF</span>' : "";
+        row.innerHTML = `<span class="name">${escapeHtml(t2.id)}</span>${orphanMark}<span class="count">${t2.fields.length}</span>`;
+        row.addEventListener("click", () => onSelect(t2.id));
+        wrap.appendChild(row);
+      });
+      sidebarEl.appendChild(wrap);
+    });
+  }
+  function applySidebarSearch(sidebarEl, tables, query) {
+    const byId2 = new Map(tables.map((t2) => [t2.id, t2]));
+    sidebarEl.querySelectorAll(".sidebar-row").forEach((row) => {
+      const table = byId2.get(row.dataset.table);
+      const { dim } = tableSearchResult(table, query);
+      row.classList.toggle("is-dim", dim);
+    });
+  }
+
   // src/geometry.js
   function fieldAnchor(positions, tableId, fieldIdx, side = "right") {
     const pos = positions[tableId];
@@ -1176,6 +1123,212 @@
       const { classes, opacity } = wireVisualState(conn, state);
       classes.forEach((c2) => el.classList.add(c2));
       el.style.opacity = opacity === "" ? "" : String(opacity);
+    });
+  }
+
+  // src/focus.js
+  function focusTableIds(connections, focusedId) {
+    const ids = new Set(connectedTables(connections, focusedId));
+    ids.add(focusedId);
+    return ids;
+  }
+  function focusLinkedTablesOrdered(tables, connections, focusedId) {
+    const byId2 = new Map(tables.map((t2) => [t2.id, t2]));
+    const rank2 = /* @__PURE__ */ new Map();
+    const note = (otherId, index) => {
+      if (otherId === focusedId || !byId2.has(otherId)) return;
+      rank2.set(otherId, Math.min(rank2.has(otherId) ? rank2.get(otherId) : Infinity, index));
+    };
+    connections.forEach((c2) => {
+      if (c2.from === focusedId) note(c2.to, c2.fieldIndex);
+      if (c2.to === focusedId) note(c2.from, c2.bidirectional ? c2.toFieldIndex : Infinity);
+    });
+    return [...rank2.keys()].sort((a2, b2) => {
+      const ra = rank2.get(a2);
+      const rb = rank2.get(b2);
+      if (ra !== rb) return ra < rb ? -1 : 1;
+      return a2.localeCompare(b2, "fr");
+    }).map((id) => byId2.get(id));
+  }
+  function summarizeLinkedTables(tables, connections, focusedId, expandedIds = /* @__PURE__ */ new Set()) {
+    const keptIndexes = /* @__PURE__ */ new Map();
+    const keep = (tableId, index) => {
+      if (!keptIndexes.has(tableId)) keptIndexes.set(tableId, /* @__PURE__ */ new Set());
+      keptIndexes.get(tableId).add(index);
+    };
+    connections.forEach((c2) => {
+      if (c2.from === focusedId && c2.to !== focusedId) {
+        if (c2.bidirectional) keep(c2.to, c2.toFieldIndex);
+      } else if (c2.to === focusedId && c2.from !== focusedId) {
+        keep(c2.from, c2.fieldIndex);
+      }
+    });
+    return tables.map((table) => {
+      if (table.id === focusedId) return table;
+      const kept = keptIndexes.get(table.id) || /* @__PURE__ */ new Set();
+      const fields = table.fields.filter((_2, index) => kept.has(index));
+      const hiddenFieldCount = table.fields.length - fields.length;
+      if (hiddenFieldCount === 0) return table;
+      if (expandedIds.has(table.id)) {
+        return { ...table, fields: [...table.fields], isExpanded: true, totalFieldCount: table.fields.length };
+      }
+      return { ...table, fields, hiddenFieldCount, totalFieldCount: table.fields.length };
+    });
+  }
+  function applyFocusStyles(canvasContent, connections, focusedId) {
+    const related = focusedId ? connectedTables(connections, focusedId) : null;
+    canvasContent.querySelectorAll(".table-card").forEach((card) => {
+      const id = card.dataset.id;
+      card.classList.remove("is-active", "is-chosen", "is-dimmed");
+      if (!focusedId) return;
+      if (id === focusedId) card.classList.add("is-chosen");
+      if (id === focusedId || related && related.has(id)) {
+        card.classList.add("is-active");
+      } else {
+        card.classList.add("is-dimmed");
+      }
+    });
+  }
+
+  // src/app/display.js
+  function setupDisplay(app) {
+    const { dom: dom2, state, tables, tooltip } = app;
+    function getDisplay() {
+      const displayTables = markBrokenReferences(buildDisplayTables(tables, state.staging));
+      const displayConnections = buildConnections(displayTables);
+      const displayOrphanIds = orphanTableIds(displayTables, displayConnections);
+      return { displayTables, displayConnections, displayOrphanIds };
+    }
+    function currentView(display) {
+      if (state.focusPositions) return app.focusView(display);
+      if (state.searchView) return app.searchResultView(display);
+      return { tables: display.displayTables, connections: display.displayConnections, positions: state.positions };
+    }
+    function currentPositions() {
+      return state.focusPositions || state.searchView && state.searchView.positions || state.positions;
+    }
+    function drawWires(view) {
+      const routes = state.focusPositions ? focusWireRoutes(view.connections, view.positions, state.focused) : null;
+      renderWires(dom2.wires, view.connections, view.positions, routes);
+      updateWireVisibility(dom2.wires, view.connections, state);
+      applyFocusStyles(dom2.canvasContent, view.connections, state.focused);
+    }
+    function refreshWires() {
+      updateWireVisibility(dom2.wires, currentView(getDisplay()).connections, state);
+    }
+    function applySearch(displayTables, afterRender = false) {
+      const nothingToApply = afterRender && state.search.trim() === "";
+      if (!state.focusPositions && !nothingToApply) {
+        applySearchToCards(dom2.canvasContent, displayTables, state.search);
+      }
+      applySidebarSearch(dom2.sidebar, displayTables, state.search);
+    }
+    function setShowAll(showAll) {
+      state.showAll = showAll;
+      dom2.modeAllBtn.classList.toggle("active", showAll);
+      dom2.modeFocusBtn.classList.toggle("active", !showAll);
+      dom2.modeAllBtn.setAttribute("aria-pressed", String(showAll));
+      dom2.modeFocusBtn.setAttribute("aria-pressed", String(!showAll));
+    }
+    function renderSidebarRows({ displayTables, displayOrphanIds }) {
+      renderSidebar(dom2.sidebar, displayTables, state.focused, app.toggleFocus, displayOrphanIds);
+    }
+    function refreshFocusStyles() {
+      const display = getDisplay();
+      applyFocusStyles(dom2.canvasContent, display.displayConnections, state.focused);
+      updateWireVisibility(dom2.wires, display.displayConnections, state);
+      app.updateDownloadButton();
+      renderSidebarRows(display);
+      applySidebarSearch(dom2.sidebar, display.displayTables, state.search);
+    }
+    function settleState(display) {
+      const { displayTables } = display;
+      let memoryToRestore = null;
+      if (state.focusPositions) {
+        if (!tableById(displayTables, state.focused)) {
+          memoryToRestore = app.clearFocusState();
+        } else if (currentView(display).tables.some((t2) => !state.focusPositions[t2.id])) {
+          app.computeFocusPositions(display);
+        }
+      } else if (state.focused && !tableById(displayTables, state.focused)) {
+        state.focused = null;
+        dom2.focusBanner.classList.remove("is-visible");
+      }
+      if (state.focusPositions || !state.searchView) return memoryToRestore;
+      const { tables: foundTables } = app.searchResultView(display);
+      if (foundTables.length === 0) {
+        memoryToRestore = state.searchMemory;
+        state.searchView = null;
+        state.searchMemory = null;
+      } else if (foundTables.some((t2) => !state.searchView.positions[t2.id])) {
+        state.searchView = app.computeSearchView(display, state.searchView.query);
+      }
+      return memoryToRestore;
+    }
+    function cardCallbacks(view, displayTables) {
+      const setHoveredConn = (conn) => {
+        state.hoveredConn = conn;
+        updateWireVisibility(dom2.wires, view.connections, state);
+      };
+      return {
+        onAddField: app.startFieldDraft,
+        onRemoveStagedTable: app.removeStagedTableAndRerender,
+        onRemoveStagedField: app.removeStagedFieldAndRerender,
+        onLinkDragStart: app.startLinkDrag,
+        onCardMoved: () => {
+          app.updateCanvasSize(view.tables);
+          drawWires({ ...view, positions: currentPositions() });
+        },
+        onCardToggled: app.toggleFocus,
+        // « + n autres champs » déplie la table, « Réduire » la replie :
+        // dans les deux cas le focus ne change pas. Dans les résultats de
+        // recherche (hors focus), « + n autres champs » ouvre le focus de la table.
+        onSummaryExpand: (id) => state.focusPositions ? app.setExpanded(id, true) : app.setFocus(id),
+        onSummaryCollapse: (id) => app.setExpanded(id, false),
+        onFieldHover: (row) => {
+          const table = tableById(displayTables, row.dataset.table);
+          const field = table.fields.find((f2) => f2.name === row.dataset.field);
+          tooltip.show(field, table.id);
+        },
+        onFieldMove: (event) => tooltip.move(event),
+        onFieldLeave: () => tooltip.hide(),
+        onRefEnter: (row) => setHoveredConn(`${row.dataset.table}.${row.dataset.field}`),
+        onRefLeave: () => setHoveredConn(null),
+        onRefJump: app.jumpTo,
+        onTableHover: (tableId) => tooltip.showTable(tableById(displayTables, tableId)),
+        onTableMove: (event) => tooltip.move(event),
+        onTableLeave: () => tooltip.hide()
+      };
+    }
+    function renderAll() {
+      tooltip.hide();
+      state.hoveredConn = null;
+      const display = getDisplay();
+      const { displayTables, displayConnections, displayOrphanIds } = display;
+      const linkCounts = linkCountsByTable(displayTables, displayConnections);
+      const memoryToRestore = settleState(display);
+      const view = currentView(display);
+      app.updateCanvasSize(view.tables);
+      renderSidebarRows(display);
+      renderCards(dom2.canvasContent, view.tables, view.positions, displayOrphanIds, state.editMode, linkCounts);
+      attachCardBehaviors(dom2.canvasContent, currentPositions, cardCallbacks(view, displayTables), () => state.zoom);
+      drawWires(view);
+      app.updateDownloadButton();
+      app.updateStagingToolbar();
+      app.updateEmptyStateOverlay();
+      applySearch(displayTables, true);
+      if (memoryToRestore) app.restoreView(memoryToRestore);
+    }
+    Object.assign(app, {
+      getDisplay,
+      currentView,
+      currentPositions,
+      drawWires,
+      refreshWires,
+      applySearch,
+      setShowAll,
+      refreshFocusStyles,
+      renderAll
     });
   }
 
@@ -15387,74 +15540,82 @@
     return fileName;
   }
 
-  // src/render/tooltip.js
-  function tooltipContent(field, tableName) {
-    let extraHTML = "";
-    if (field.description) {
-      extraHTML += `<div class="t-description">${escapeHtml(field.description)}</div>`;
+  // src/app/downloadPdf.js
+  function setupDownloadPdf(app) {
+    const { dom: dom2, state, tables } = app;
+    function updateDownloadButton() {
+      const hasDraft = !isStagingEmpty(state.staging);
+      const canDownloadFull = !hasDraft && state.showAll && tables.length > 0;
+      const canDownloadFocus = !hasDraft && !state.showAll && Boolean(state.focusPositions && state.focused);
+      dom2.downloadPdf.disabled = !(canDownloadFull || canDownloadFocus);
+      if (canDownloadFull) dom2.downloadPdf.title = "T\xE9l\xE9charger le mod\xE8le entier en PDF";
+      else if (canDownloadFocus) dom2.downloadPdf.title = "T\xE9l\xE9charger le focus en PDF";
+      else if (hasDraft) dom2.downloadPdf.title = "Validez ou annulez d'abord le brouillon du mode \xE9dition";
+      else if (tables.length === 0) dom2.downloadPdf.title = "Aucune table \xE0 t\xE9l\xE9charger";
+      else if (state.editMode) dom2.downloadPdf.title = "Passez sur \xAB Toutes les liaisons \xBB pour t\xE9l\xE9charger le mod\xE8le entier";
+      else dom2.downloadPdf.title = "Choisissez une table, ou passez sur \xAB Toutes les liaisons \xBB";
     }
-    if (field.ref) {
-      extraHTML += `<div class="t-label" style="margin-top:6px;">Cible</div><div class="mono">${escapeHtml(field.ref)}</div>`;
-      if (field.brokenRef) {
-        extraHTML += `<div class="t-broken">\u26A0 Cette table n'existe plus dans le document</div>`;
+    function downloadFocusPdf() {
+      const display = app.getDisplay();
+      const view = app.currentView(display);
+      const shownIds = new Set(view.tables.map((t2) => t2.id));
+      const fullTables = display.displayTables.filter((t2) => shownIds.has(t2.id));
+      const routes = focusWireRoutes(view.connections, view.positions, state.focused);
+      return exportFocusPdf({
+        shownTables: view.tables,
+        fullTables,
+        connections: view.connections,
+        positions: view.positions,
+        routes,
+        focusedId: state.focused,
+        date: /* @__PURE__ */ new Date()
+      });
+    }
+    function downloadPdf() {
+      if (dom2.downloadPdf.disabled) return;
+      try {
+        const fileName = state.showAll ? exportFullPdf({ tables, date: /* @__PURE__ */ new Date() }) : downloadFocusPdf();
+        app.showToast(`PDF t\xE9l\xE9charg\xE9 : ${fileName}`);
+      } catch {
+        app.showToast("Le PDF n'a pas pu \xEAtre cr\xE9\xE9.");
       }
-      if (field.displayColumn) {
-        extraHTML += `<div class="t-display-col">${escapeHtml(field.displayColumn)}</div>`;
-      }
     }
-    if (field.formula) {
-      extraHTML += `<div class="t-label" style="margin-top:6px;">Formule</div><div class="t-formula">${escapeHtml(field.formula)}</div>`;
-    }
-    return {
-      tableName: tableName || "",
-      name: field.name,
-      typeLabel: TYPE_LABELS[field.type] || field.type,
-      extraHTML
-    };
+    dom2.downloadPdf.addEventListener("click", downloadPdf);
+    Object.assign(app, { updateDownloadButton });
   }
-  function tableTooltipContent(table) {
-    const extraHTML = table.description ? `<div class="t-description">${escapeHtml(table.description)}</div>` : "";
-    return { tableName: "", name: table.id, typeLabel: "", extraHTML };
+
+  // src/data/gristWrite.js
+  function sanitizeLabel(rawName) {
+    return String(rawName || "").trim();
   }
-  function tooltipPosition(cursor, tooltipRect, viewport, pad = 14) {
-    let x3 = cursor.x + pad;
-    let y2 = cursor.y + pad;
-    if (x3 + tooltipRect.width > viewport.width - 10) x3 = cursor.x - tooltipRect.width - pad;
-    if (y2 + tooltipRect.height > viewport.height - 10) y2 = cursor.y - tooltipRect.height - pad;
-    return { x: x3, y: y2 };
+  function sanitizeColId(rawName) {
+    const trimmed = sanitizeLabel(rawName);
+    if (!trimmed) return "";
+    let id = trimmed.normalize("NFD").replace(new RegExp("[\\u0300-\\u036f]", "g"), "").replace(/[^A-Za-z0-9_]+/g, "_").replace(/^_+|_+$/g, "");
+    if (!id) id = "Champ";
+    if (/^[0-9]/.test(id)) id = `C${id}`;
+    return id;
   }
-  function createTooltipController(tooltipEl, tableEl, nameEl, typeEl, extraEl) {
-    function show(field, tableName) {
-      const content = tooltipContent(field, tableName);
-      tableEl.textContent = content.tableName;
-      nameEl.textContent = content.name;
-      typeEl.textContent = content.typeLabel;
-      extraEl.innerHTML = content.extraHTML;
-      tooltipEl.classList.add("is-visible");
-    }
-    function showTable(table) {
-      if (!table.description) return;
-      const content = tableTooltipContent(table);
-      tableEl.textContent = content.tableName;
-      nameEl.textContent = content.name;
-      typeEl.textContent = content.typeLabel;
-      extraEl.innerHTML = content.extraHTML;
-      tooltipEl.classList.add("is-visible");
-    }
-    function move(event) {
-      const rect = tooltipEl.getBoundingClientRect();
-      const pos = tooltipPosition(
-        { x: event.clientX, y: event.clientY },
-        rect,
-        { width: window.innerWidth, height: window.innerHeight }
-      );
-      tooltipEl.style.left = `${pos.x}px`;
-      tooltipEl.style.top = `${pos.y}px`;
-    }
-    function hide() {
-      tooltipEl.classList.remove("is-visible");
-    }
-    return { show, showTable, move, hide };
+  function parseChoiceOptions(rawText) {
+    return String(rawText || "").split(",").map((value) => value.trim()).filter(Boolean);
+  }
+  function buildChoiceWidgetOptions(choices) {
+    return JSON.stringify({ choices });
+  }
+  function buildAddTableAction(tableName) {
+    return ["AddTable", tableName, []];
+  }
+  function buildAddColumnAction(tableId, colId, colOptions) {
+    return ["AddColumn", tableId, colId, colOptions];
+  }
+  function buildModifyColumnAction(tableId, colId, colOptions) {
+    return ["ModifyColumn", tableId, colId, colOptions];
+  }
+  function buildAddRecordAction(tableId, colValues) {
+    return ["AddRecord", tableId, null, colValues];
+  }
+  async function applyActionsToGrist(actions) {
+    return window.grist.docApi.applyUserActions(actions);
   }
 
   // src/render/draftCard.js
@@ -15502,36 +15663,320 @@
     return CHOICE_LIKE_TYPES.includes(type);
   }
 
-  // src/render/confirmDialog.js
-  function showConfirmDialog(dom2, { message, confirmLabel = "Cr\xE9er", onConfirm, onCancel }) {
-    if (dom2.confirmDialog.classList.contains("is-visible")) return;
-    const opener = document.activeElement;
-    dom2.confirmMessage.textContent = message;
-    dom2.confirmConfirmBtn.textContent = confirmLabel;
-    dom2.confirmDialog.classList.add("is-visible");
-    dom2.confirmDialog.tabIndex = -1;
-    dom2.confirmDialog.focus();
-    function cleanup() {
-      dom2.confirmDialog.classList.remove("is-visible");
-      if (opener) opener.focus();
-      dom2.confirmConfirmBtn.removeEventListener("click", handleConfirm);
-      dom2.confirmCancelBtn.removeEventListener("click", handleCancel);
-      dom2.confirmDialog.removeEventListener("click", handleOverlayClick);
+  // src/app/editMode.js
+  function setupEditMode(app) {
+    const { dom: dom2, state, tables } = app;
+    let activeDraftCancel = null;
+    function hasActiveDraft() {
+      return activeDraftCancel !== null;
     }
-    function handleConfirm() {
-      cleanup();
-      onConfirm();
+    function setActiveDraft(cancelFn) {
+      activeDraftCancel = cancelFn;
+      dom2.canvasContent.classList.add("is-drafting");
+      dom2.newTableBtn.disabled = true;
     }
-    function handleCancel() {
-      cleanup();
-      if (onCancel) onCancel();
+    function clearActiveDraft() {
+      activeDraftCancel = null;
+      dom2.canvasContent.classList.remove("is-drafting");
+      dom2.newTableBtn.disabled = false;
     }
-    function handleOverlayClick(e) {
-      if (e.target === dom2.confirmDialog) handleCancel();
+    function setEditMode(on) {
+      if (on) app.closeSearchResults();
+      if (state.focused) app.leaveFocus();
+      state.editMode = on;
+      dom2.editModeToggle.classList.toggle("is-active", on);
+      dom2.editModeToggle.setAttribute("aria-pressed", String(on));
+      dom2.editModeBanner.classList.toggle("is-visible", on);
+      if (!on) activeDraftCancel?.();
+      app.renderAll();
+      if (!on) app.showSearchResults();
     }
-    dom2.confirmConfirmBtn.addEventListener("click", handleConfirm);
-    dom2.confirmCancelBtn.addEventListener("click", handleCancel);
-    dom2.confirmDialog.addEventListener("click", handleOverlayClick);
+    function startNewTableDraft() {
+      if (activeDraftCancel) return;
+      const rect = dom2.canvasWrap.getBoundingClientRect();
+      const zoom = state.zoom || 1;
+      const cascade = state.staging.tables.length * 60;
+      const x3 = Math.max(0, (dom2.canvasWrap.scrollLeft + rect.width / 2) / zoom - CARD_W / 2) + cascade;
+      const y2 = Math.max(0, (dom2.canvasWrap.scrollTop + rect.height / 2) / zoom - 40) + cascade;
+      const card = createDraftTableCard({ x: x3, y: y2 });
+      dom2.canvasContent.appendChild(card);
+      setActiveDraft(cancelDraftTable);
+      const input = card.querySelector(".draft-name-input");
+      const addBtn = card.querySelector(".draft-create");
+      const cancelBtn = card.querySelector(".draft-cancel");
+      const errorEl = card.querySelector(".draft-error");
+      input.addEventListener("input", () => {
+        addBtn.disabled = sanitizeLabel(input.value).length === 0;
+      });
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !addBtn.disabled) addToStage();
+        if (e.key === "Escape") cancelDraftTable();
+      });
+      cancelBtn.addEventListener("click", () => cancelDraftTable());
+      addBtn.addEventListener("click", addToStage);
+      input.focus();
+      function cancelDraftTable() {
+        card.remove();
+        clearActiveDraft();
+      }
+      function addToStage() {
+        const name = sanitizeLabel(input.value);
+        if (!name) return;
+        const error = validateNewTableName(state.staging, tables, name);
+        if (error) {
+          errorEl.hidden = false;
+          errorEl.textContent = error;
+          return;
+        }
+        state.staging = addStagedTable(state.staging, name);
+        state.positions[name] = { x: x3, y: y2 };
+        state.defaultPositions[name] = { x: x3, y: y2 };
+        cancelDraftTable();
+        app.renderAll();
+      }
+    }
+    function startFieldDraft(tableId, addRowEl) {
+      if (activeDraftCancel) return;
+      const owner = ownerOf(state.staging, tableId);
+      const row = createDraftFieldRow();
+      addRowEl.insertAdjacentElement("beforebegin", row);
+      addRowEl.hidden = true;
+      const card = addRowEl.closest(".table-card");
+      if (card) card.style.zIndex = "20";
+      setActiveDraft(cancelFieldDraft);
+      const nameInput = row.querySelector(".draft-field-name");
+      const typeSelect = row.querySelector(".draft-field-type");
+      const choicesInput = row.querySelector(".draft-field-choices");
+      const addBtn = row.querySelector(".draft-field-create");
+      const cancelBtn = row.querySelector(".draft-field-cancel");
+      const errorEl = row.querySelector(".draft-field-error");
+      function updateChoicesVisibility() {
+        choicesInput.hidden = !isChoiceLikeType(typeSelect.value);
+      }
+      nameInput.addEventListener("input", () => {
+        addBtn.disabled = sanitizeLabel(nameInput.value).length === 0;
+      });
+      nameInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !addBtn.disabled) addToStage();
+        if (e.key === "Escape") cancelFieldDraft();
+      });
+      typeSelect.addEventListener("change", updateChoicesVisibility);
+      choicesInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !addBtn.disabled) addToStage();
+        if (e.key === "Escape") cancelFieldDraft();
+      });
+      cancelBtn.addEventListener("click", () => cancelFieldDraft());
+      addBtn.addEventListener("click", addToStage);
+      nameInput.focus();
+      function cancelFieldDraft() {
+        row.remove();
+        addRowEl.hidden = false;
+        if (card) card.style.zIndex = "";
+        clearActiveDraft();
+      }
+      function addToStage() {
+        const name = sanitizeLabel(nameInput.value);
+        if (!name) return;
+        const error = validateNewFieldName(state.staging, tables, owner, name);
+        if (error) {
+          errorEl.hidden = false;
+          errorEl.textContent = error;
+          return;
+        }
+        const type = typeSelect.value;
+        const choices = isChoiceLikeType(type) ? parseChoiceOptions(choicesInput.value) : [];
+        state.staging = addStagedField(state.staging, owner, { name, type, choices });
+        cancelFieldDraft();
+        app.renderAll();
+      }
+    }
+    function removeStagedTableAndRerender(tableId) {
+      state.staging = removeStagedTable(state.staging, tableId);
+      app.renderAll();
+    }
+    function removeStagedFieldAndRerender(tableId, fieldName) {
+      state.staging = removeStagedField(state.staging, ownerOf(state.staging, tableId), fieldName);
+      app.renderAll();
+    }
+    dom2.editModeToggle.addEventListener("click", () => setEditMode(!state.editMode));
+    dom2.newTableBtn.addEventListener("click", () => startNewTableDraft());
+    Object.assign(app, {
+      hasActiveDraft,
+      startFieldDraft,
+      removeStagedTableAndRerender,
+      removeStagedFieldAndRerender
+    });
+  }
+
+  // src/app/focusMode.js
+  var FOCUS_TOP_PADDING = 30;
+  function setupFocusMode(app) {
+    const { dom: dom2, state } = app;
+    function focusSource(display) {
+      if (!state.focusSummarized || !state.focused) return display;
+      const displayTables = summarizeLinkedTables(
+        display.displayTables,
+        display.displayConnections,
+        state.focused,
+        state.expandedIds
+      );
+      return { ...display, displayTables, displayConnections: buildConnections(displayTables) };
+    }
+    function focusView(display) {
+      const { displayTables, displayConnections } = focusSource(display);
+      const ids = focusTableIds(displayConnections, state.focused);
+      const tables = displayTables.filter((t2) => ids.has(t2.id));
+      const shown = new Set(tables.map((t2) => t2.id));
+      const connections = displayConnections.filter((c2) => shown.has(c2.from) && shown.has(c2.to));
+      return { tables, connections, positions: state.focusPositions };
+    }
+    function computeFocusPositions(rawDisplay) {
+      const display = focusSource(rawDisplay);
+      const focusedTable = tableById(display.displayTables, state.focused);
+      const linked = focusLinkedTablesOrdered(display.displayTables, display.displayConnections, state.focused);
+      state.focusPositions = focusLayout(focusedTable, linked);
+    }
+    function frameFocusView(view) {
+      const bounds = tablesBounds(view.tables, view.positions, CARD_W, cardHeight);
+      const viewport = app.viewportSize();
+      app.setExactZoom(computeFocusZoom(bounds, viewport));
+      if (computeFitZoom(bounds, viewport) >= FOCUS_MIN_ZOOM) {
+        app.centerOn(bounds);
+        return;
+      }
+      const pos = view.positions[state.focused];
+      dom2.canvasWrap.scrollLeft = (pos.x + CARD_W / 2) * state.zoom - viewport.width / 2;
+      dom2.canvasWrap.scrollTop = pos.y * state.zoom - FOCUS_TOP_PADDING;
+    }
+    function selectTable(id) {
+      state.focused = id;
+      app.setShowAll(false);
+      dom2.focusBanner.classList.add("is-visible");
+      dom2.focusName.textContent = id;
+    }
+    function clearFocusState() {
+      const memory = state.focusMemory;
+      state.focused = null;
+      state.focusPositions = null;
+      state.focusSummarized = false;
+      state.expandedIds.clear();
+      state.focusMemory = null;
+      dom2.focusBanner.classList.remove("is-visible");
+      return memory;
+    }
+    function enterFocus(id) {
+      const display = app.getDisplay();
+      if (!tableById(display.displayTables, id)) return;
+      if (state.focused === id && state.focusPositions) return;
+      if (!state.focusMemory) state.focusMemory = app.rememberView();
+      selectTable(id);
+      state.expandedIds.clear();
+      state.focusSummarized = false;
+      computeFocusPositions(display);
+      const viewport = app.viewportSize();
+      if (viewport.width > 0 && viewport.height > 0) {
+        const bounds = tablesBounds(app.currentView(display).tables, state.focusPositions, CARD_W, cardHeight);
+        if (needsFocusSummary(bounds, viewport)) {
+          state.focusSummarized = true;
+          computeFocusPositions(display);
+        }
+      }
+      app.renderAll();
+      frameFocusView(app.currentView(display));
+    }
+    function leaveFocus() {
+      if (!state.focusPositions) {
+        state.focused = null;
+        dom2.focusBanner.classList.remove("is-visible");
+        app.refreshFocusStyles();
+        return;
+      }
+      const memory = clearFocusState();
+      app.renderAll();
+      if (memory) app.restoreView(memory);
+    }
+    function leaveFocusToResults() {
+      leaveFocus();
+      if (!state.searchView) app.showSearchResults();
+    }
+    function setFocus(id) {
+      if (!id) {
+        leaveFocusToResults();
+      } else if (state.editMode) {
+        selectTable(id);
+        app.refreshFocusStyles();
+      } else {
+        enterFocus(id);
+      }
+    }
+    function toggleFocus(id) {
+      setFocus(state.focused === id ? null : id);
+    }
+    function setExpanded(tableId, expand) {
+      if (!state.focusPositions || state.expandedIds.has(tableId) === expand) return;
+      const heightOf = () => {
+        const t2 = tableById(focusSource(app.getDisplay()).displayTables, tableId);
+        return t2 ? cardHeight(t2) : 0;
+      };
+      const before = heightOf();
+      if (expand) state.expandedIds.add(tableId);
+      else state.expandedIds.delete(tableId);
+      const delta = heightOf() - before;
+      if (delta !== 0) state.focusPositions = shiftTablesBelow(state.focusPositions, tableId, delta);
+      const { scrollLeft, scrollTop } = dom2.canvasWrap;
+      app.renderAll();
+      dom2.canvasWrap.scrollLeft = scrollLeft;
+      dom2.canvasWrap.scrollTop = scrollTop;
+      const selector = expand ? ".collapse-btn" : ".summary-row";
+      const button = dom2.canvasContent.querySelector(`.table-card[data-id="${CSS.escape(tableId)}"] ${selector}`);
+      if (button) button.focus({ preventScroll: true });
+    }
+    function scrollBehavior() {
+      return window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+    }
+    function scrollToCard(tableId) {
+      const card = dom2.canvasContent.querySelector(`.table-card[data-id="${CSS.escape(tableId)}"]`);
+      if (card) card.scrollIntoView({ behavior: scrollBehavior(), block: "center", inline: "center" });
+    }
+    function jumpTo(tableId) {
+      setFocus(tableId);
+      if (!state.focusPositions) scrollToCard(tableId);
+    }
+    function isRowVisible(row) {
+      const rowRect = row.getBoundingClientRect();
+      const wrapRect = dom2.canvasWrap.getBoundingClientRect();
+      return rowRect.top >= wrapRect.top && rowRect.bottom <= wrapRect.top + dom2.canvasWrap.clientHeight && rowRect.left >= wrapRect.left && rowRect.right <= wrapRect.left + dom2.canvasWrap.clientWidth;
+    }
+    function jumpToField(tableId, fieldName) {
+      setFocus(tableId);
+      const row = dom2.canvasContent.querySelector(
+        `.table-card[data-id="${CSS.escape(tableId)}"] .field-row[data-field="${CSS.escape(fieldName)}"]`
+      );
+      if (!row) {
+        if (!state.focusPositions) scrollToCard(tableId);
+        return;
+      }
+      if (!(state.focusPositions && isRowVisible(row))) {
+        row.scrollIntoView({ behavior: scrollBehavior(), block: "center", inline: "center" });
+      }
+      row.classList.remove("is-jump-target");
+      void row.offsetWidth;
+      row.classList.add("is-jump-target");
+      row.addEventListener("animationend", () => row.classList.remove("is-jump-target"), { once: true });
+    }
+    dom2.focusClear.addEventListener("click", () => setFocus(null));
+    Object.assign(app, {
+      focusView,
+      computeFocusPositions,
+      clearFocusState,
+      leaveFocus,
+      leaveFocusToResults,
+      setFocus,
+      toggleFocus,
+      setExpanded,
+      jumpTo,
+      jumpToField
+    });
   }
 
   // src/render/linkDraftDialog.js
@@ -15580,68 +16025,80 @@
     dom2.linkDraftDialog.addEventListener("click", handleOverlayClick);
   }
 
-  // src/focus.js
-  function focusTableIds(connections, focusedId) {
-    const ids = new Set(connectedTables(connections, focusedId));
-    ids.add(focusedId);
-    return ids;
-  }
-  function focusLinkedTablesOrdered(tables, connections, focusedId) {
-    const byId2 = new Map(tables.map((t2) => [t2.id, t2]));
-    const rank2 = /* @__PURE__ */ new Map();
-    const note = (otherId, index) => {
-      if (otherId === focusedId || !byId2.has(otherId)) return;
-      rank2.set(otherId, Math.min(rank2.has(otherId) ? rank2.get(otherId) : Infinity, index));
-    };
-    connections.forEach((c2) => {
-      if (c2.from === focusedId) note(c2.to, c2.fieldIndex);
-      if (c2.to === focusedId) note(c2.from, c2.bidirectional ? c2.toFieldIndex : Infinity);
+  // src/app/linkDrawing.js
+  var SVG_NS2 = "http://www.w3.org/2000/svg";
+  function setupLinkDrawing(app) {
+    const { dom: dom2, state, tables } = app;
+    let linkDragState = null;
+    function startLinkDrag(sourceId, clientX, clientY) {
+      if (app.hasActiveDraft()) return;
+      const path = document.createElementNS(SVG_NS2, "path");
+      path.classList.add("wire", "is-drawing");
+      dom2.wires.appendChild(path);
+      linkDragState = { sourceId, path };
+      updateLinkDragPath(clientX, clientY);
+    }
+    function updateLinkDragPath(clientX, clientY) {
+      if (!linkDragState) return;
+      const rect = dom2.canvasWrap.getBoundingClientRect();
+      const a2 = tableAnchor(state.positions, linkDragState.sourceId, 0);
+      const b2 = canvasPointFromClient(
+        clientX,
+        clientY,
+        rect,
+        dom2.canvasWrap.scrollLeft,
+        dom2.canvasWrap.scrollTop,
+        state.zoom || 1
+      );
+      linkDragState.path.setAttribute("d", elbowPath(a2, b2));
+    }
+    function cancelLinkDrag() {
+      if (!linkDragState) return;
+      linkDragState.path.remove();
+      linkDragState = null;
+    }
+    window.addEventListener("mousemove", (e) => {
+      if (!linkDragState) return;
+      updateLinkDragPath(e.clientX, e.clientY);
     });
-    return [...rank2.keys()].sort((a2, b2) => {
-      const ra = rank2.get(a2);
-      const rb = rank2.get(b2);
-      if (ra !== rb) return ra < rb ? -1 : 1;
-      return a2.localeCompare(b2, "fr");
-    }).map((id) => byId2.get(id));
-  }
-  function summarizeLinkedTables(tables, connections, focusedId, expandedIds = /* @__PURE__ */ new Set()) {
-    const keptIndexes = /* @__PURE__ */ new Map();
-    const keep = (tableId, index) => {
-      if (!keptIndexes.has(tableId)) keptIndexes.set(tableId, /* @__PURE__ */ new Set());
-      keptIndexes.get(tableId).add(index);
-    };
-    connections.forEach((c2) => {
-      if (c2.from === focusedId && c2.to !== focusedId) {
-        if (c2.bidirectional) keep(c2.to, c2.toFieldIndex);
-      } else if (c2.to === focusedId && c2.from !== focusedId) {
-        keep(c2.from, c2.fieldIndex);
+    window.addEventListener("mouseup", (e) => {
+      if (!linkDragState) return;
+      const { sourceId, path } = linkDragState;
+      path.remove();
+      linkDragState = null;
+      const targetCard = e.target.closest(".table-card");
+      if (!targetCard) return;
+      openLinkDraft(sourceId, targetCard.dataset.id);
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") cancelLinkDrag();
+    });
+    function targetFieldNames(targetId) {
+      if (isStagedTableName(state.staging, targetId)) {
+        return stagedFieldsForOwner(state.staging, "staged", targetId).map((f2) => f2.name);
       }
-    });
-    return tables.map((table) => {
-      if (table.id === focusedId) return table;
-      const kept = keptIndexes.get(table.id) || /* @__PURE__ */ new Set();
-      const fields = table.fields.filter((_2, index) => kept.has(index));
-      const hiddenFieldCount = table.fields.length - fields.length;
-      if (hiddenFieldCount === 0) return table;
-      if (expandedIds.has(table.id)) {
-        return { ...table, fields: [...table.fields], isExpanded: true, totalFieldCount: table.fields.length };
-      }
-      return { ...table, fields, hiddenFieldCount, totalFieldCount: table.fields.length };
-    });
-  }
-  function applyFocusStyles(canvasContent, connections, focusedId) {
-    const related = focusedId ? connectedTables(connections, focusedId) : null;
-    canvasContent.querySelectorAll(".table-card").forEach((card) => {
-      const id = card.dataset.id;
-      card.classList.remove("is-active", "is-chosen", "is-dimmed");
-      if (!focusedId) return;
-      if (id === focusedId) card.classList.add("is-chosen");
-      if (id === focusedId || related && related.has(id)) {
-        card.classList.add("is-active");
-      } else {
-        card.classList.add("is-dimmed");
-      }
-    });
+      const table = tableById(tables, targetId);
+      return table ? table.fields.map((f2) => f2.name) : [];
+    }
+    function openLinkDraft(sourceId, targetId) {
+      showLinkDraftDialog(dom2, {
+        sourceLabel: sourceId,
+        targetLabel: targetId,
+        defaultName: targetId,
+        displayFieldOptions: targetFieldNames(targetId),
+        onSubmit: (rawName, type, displayField) => {
+          const name = sanitizeLabel(rawName);
+          if (!name) return { error: "Le nom du champ ne peut pas \xEAtre vide." };
+          const owner = ownerOf(state.staging, sourceId);
+          const error = validateNewFieldName(state.staging, tables, owner, name);
+          if (error) return { error };
+          const ref = ownerOf(state.staging, targetId);
+          state.staging = addStagedField(state.staging, owner, { name, type, ref, displayField });
+          app.renderAll();
+        }
+      });
+    }
+    Object.assign(app, { startLinkDrag });
   }
 
   // src/pan.js
@@ -15656,38 +16113,282 @@
     };
   }
 
-  // src/data/gristWrite.js
-  function sanitizeLabel(rawName) {
-    return String(rawName || "").trim();
+  // src/app/panDrag.js
+  function setupPanDrag(app) {
+    const { dom: dom2, tooltip } = app;
+    let panState = null;
+    function isBackgroundTarget(target) {
+      return target === dom2.canvasWrap || target === dom2.canvasContent || target === dom2.wires;
+    }
+    function isOnScrollbar(e) {
+      const rect = dom2.canvasWrap.getBoundingClientRect();
+      return e.clientX - rect.left >= dom2.canvasWrap.clientWidth || e.clientY - rect.top >= dom2.canvasWrap.clientHeight;
+    }
+    function isCardBodyTarget(target) {
+      return Boolean(
+        target.closest(".table-card:not(.is-draft) .card-body") && !target.closest("button, input, select, textarea, .add-field-row, .is-draft-field")
+      );
+    }
+    function activatePan() {
+      panState.isActive = true;
+      dom2.canvasWrap.setPointerCapture(panState.pointerId);
+      dom2.canvasWrap.classList.add("is-panning");
+    }
+    dom2.canvasWrap.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || panState && panState.isActive) return;
+      const onBackground = isBackgroundTarget(e.target);
+      if (!onBackground && !isCardBodyTarget(e.target) || isOnScrollbar(e)) return;
+      panState = {
+        pointerId: e.pointerId,
+        x: e.clientX,
+        y: e.clientY,
+        scrollLeft: dom2.canvasWrap.scrollLeft,
+        scrollTop: dom2.canvasWrap.scrollTop,
+        onBackground,
+        isActive: false
+      };
+      if (!onBackground) return;
+      activatePan();
+      e.preventDefault();
+      dom2.canvasWrap.focus({ preventScroll: true });
+    });
+    dom2.canvasWrap.addEventListener("pointermove", (e) => {
+      if (!panState || e.pointerId !== panState.pointerId) return;
+      if (e.buttons === 0) {
+        endPan(e, true);
+        return;
+      }
+      if (!panState.isActive) {
+        if (!isDrag(panState.x, panState.y, e.clientX, e.clientY)) return;
+        tooltip.hide();
+        activatePan();
+      }
+      const next = panScroll(panState, e.clientX, e.clientY);
+      dom2.canvasWrap.scrollLeft = next.scrollLeft;
+      dom2.canvasWrap.scrollTop = next.scrollTop;
+    });
+    function endPan(e, cancelled) {
+      if (!panState || e.pointerId !== panState.pointerId) return;
+      const wasDrag = isDrag(panState.x, panState.y, e.clientX, e.clientY);
+      const { onBackground } = panState;
+      panState = null;
+      dom2.canvasWrap.classList.remove("is-panning");
+      if (onBackground && !cancelled && !wasDrag) app.setFocus(null);
+    }
+    dom2.canvasWrap.addEventListener("pointerup", (e) => endPan(e, false));
+    dom2.canvasWrap.addEventListener("pointercancel", (e) => endPan(e, true));
   }
-  function sanitizeColId(rawName) {
-    const trimmed = sanitizeLabel(rawName);
-    if (!trimmed) return "";
-    let id = trimmed.normalize("NFD").replace(new RegExp("[\\u0300-\\u036f]", "g"), "").replace(/[^A-Za-z0-9_]+/g, "_").replace(/^_+|_+$/g, "");
-    if (!id) id = "Champ";
-    if (/^[0-9]/.test(id)) id = `C${id}`;
-    return id;
+
+  // src/data/documentState.js
+  function isUntouchedField(field) {
+    return Boolean(field.isGeneric || field.isEmptyColumn && field.type === "text");
   }
-  function parseChoiceOptions(rawText) {
-    return String(rawText || "").split(",").map((value) => value.trim()).filter(Boolean);
+  function isEffectivelyEmpty(tables) {
+    if (tables.length === 0) return true;
+    if (tables.length > 1) return false;
+    const [table] = tables;
+    return !table.description && table.fields.every((f2) => isUntouchedField(f2) && /^[A-Z]$/.test(f2.name));
   }
-  function buildChoiceWidgetOptions(choices) {
-    return JSON.stringify({ choices });
+
+  // src/data/health.js
+  function isUntouchedTable(table) {
+    if (table.fields.length !== 3) return false;
+    const names = table.fields.map((f2) => f2.name).sort().join(",");
+    if (names !== "A,B,C") return false;
+    return table.fields.every((f2) => isUntouchedField(f2));
   }
-  function buildAddTableAction(tableName) {
-    return ["AddTable", tableName, []];
+  function computeModelHealth(tables) {
+    const genericFields = [];
+    const brokenRefFields = [];
+    const rowIdDisplayFields = [];
+    const emptyColumnFields = [];
+    const untouchedTables = [];
+    tables.forEach((t2) => {
+      t2.fields.forEach((f2) => {
+        if (f2.isGeneric) genericFields.push({ table: t2.id, field: f2.name });
+        if (f2.brokenRef) brokenRefFields.push({ table: t2.id, field: f2.name });
+        if (f2.ref && !f2.displayColumn) rowIdDisplayFields.push({ table: t2.id, field: f2.name });
+        if (f2.isEmptyColumn) emptyColumnFields.push({ table: t2.id, field: f2.name });
+      });
+      if (isUntouchedTable(t2)) untouchedTables.push(t2.id);
+    });
+    return { genericFields, brokenRefFields, rowIdDisplayFields, emptyColumnFields, untouchedTables };
   }
-  function buildAddColumnAction(tableId, colId, colOptions) {
-    return ["AddColumn", tableId, colId, colOptions];
+
+  // src/render/health.js
+  function plural(count) {
+    return count > 1 ? "s" : "";
   }
-  function buildModifyColumnAction(tableId, colId, colOptions) {
-    return ["ModifyColumn", tableId, colId, colOptions];
+  function appendItemList(section, items, onJump) {
+    if (items.length === 0) return;
+    const list = document.createElement("div");
+    list.className = "health-item-list";
+    items.forEach((item) => {
+      const isTableOnly = typeof item === "string";
+      const tableId = isTableOnly ? item : item.table;
+      const fieldName = isTableOnly ? null : item.field;
+      const chip = document.createElement("button");
+      chip.className = "health-item-chip";
+      if (fieldName) {
+        const fieldEl = document.createElement("span");
+        fieldEl.className = "chip-field";
+        fieldEl.textContent = fieldName;
+        const tableEl = document.createElement("span");
+        tableEl.className = "chip-table";
+        tableEl.textContent = tableId;
+        chip.appendChild(fieldEl);
+        chip.appendChild(tableEl);
+      } else {
+        chip.textContent = tableId;
+      }
+      chip.addEventListener("click", () => onJump(tableId, fieldName));
+      list.appendChild(chip);
+    });
+    section.appendChild(list);
   }
-  function buildAddRecordAction(tableId, colValues) {
-    return ["AddRecord", tableId, null, colValues];
+  function renderIndicator(bodyEl, count, label, items, onJump) {
+    const section = document.createElement("div");
+    section.className = "health-indicator";
+    section.innerHTML = `<div class="health-count">${count}</div><div class="health-label">${label}</div>`;
+    appendItemList(section, items, onJump);
+    bodyEl.appendChild(section);
   }
-  async function applyActionsToGrist(actions) {
-    return window.grist.docApi.applyUserActions(actions);
+  function renderHealthPanel(bodyEl, health, onJump) {
+    bodyEl.innerHTML = "";
+    renderIndicator(
+      bodyEl,
+      health.genericFields.length,
+      `colonne${plural(health.genericFields.length)} en type g\xE9n\xE9rique (Any) non finalis\xE9${plural(health.genericFields.length)}`,
+      health.genericFields,
+      onJump
+    );
+    renderIndicator(
+      bodyEl,
+      health.brokenRefFields.length,
+      `r\xE9f\xE9rence${plural(health.brokenRefFields.length)} cass\xE9e${plural(health.brokenRefFields.length)} (table cible supprim\xE9e)`,
+      health.brokenRefFields,
+      onJump
+    );
+    renderIndicator(
+      bodyEl,
+      health.rowIdDisplayFields.length,
+      // "Montrer la colonne : Id de ligne" dans Grist : la référence affiche un
+      // identifiant numérique brut (ex. "Livres[321]") plutôt qu'un champ
+      // représentatif — c'est un réglage bel et bien présent dans Grist, pas
+      // une case vide, d'où ce libellé qui décrit l'effet plutôt qu'un oubli.
+      `r\xE9f\xE9rence${plural(health.rowIdDisplayFields.length)} affichant l'identifiant de ligne brut`,
+      health.rowIdDisplayFields,
+      onJump
+    );
+    renderIndicator(
+      bodyEl,
+      health.emptyColumnFields.length,
+      // Vocabulaire Grist : "Colonne vide" est la nature de colonne d'un champ
+      // ajouté mais jamais tranché entre donnée et formule — ce n'est une
+      // "colonne formule" qu'une fois du code écrit dedans.
+      `colonne${plural(health.emptyColumnFields.length)} encore \xE0 l'\xE9tat "Colonne vide"`,
+      health.emptyColumnFields,
+      onJump
+    );
+    renderIndicator(
+      bodyEl,
+      health.untouchedTables.length,
+      `table${plural(health.untouchedTables.length)} encore \xE0 l'\xE9tat de cr\xE9ation (jamais travaill\xE9e${plural(health.untouchedTables.length)})`,
+      health.untouchedTables,
+      onJump
+    );
+  }
+
+  // src/render/legend.js
+  var LEGEND_TYPES = [
+    ["text", "Texte"],
+    ["numeric", "Num\xE9rique"],
+    ["int", "Entier"],
+    ["bool", "Bool\xE9en"],
+    ["date", "Date"],
+    ["datetime", "Date et heure"],
+    ["choice", "Choix unique"],
+    ["choicelist", "Choix multiple"],
+    ["attachment", "Pi\xE8ce jointe"]
+  ];
+  function renderLegend(legendBody) {
+    legendBody.innerHTML = "";
+    LEGEND_TYPES.forEach(([type, label]) => {
+      legendBody.insertAdjacentHTML("beforeend", `<div class="legend-item">${icon(type)}<span>${label}</span></div>`);
+    });
+    legendBody.insertAdjacentHTML(
+      "beforeend",
+      `<div class="legend-item ref">${icon("ref")}<span>R\xE9f\xE9rence</span></div>`
+    );
+    legendBody.insertAdjacentHTML(
+      "beforeend",
+      `<div class="legend-item ref">${icon("reflist")}<span>R\xE9f\xE9rence multiple</span></div>`
+    );
+    legendBody.insertAdjacentHTML(
+      "beforeend",
+      `<div class="legend-item"><span class="ftag" style="position:static">\u0192x</span><span>Formule</span></div>`
+    );
+    legendBody.insertAdjacentHTML(
+      "beforeend",
+      `<div class="legend-item legend-star">
+      <span class="star-sample" aria-hidden="true"><i></i><i></i></span>
+      <span>Plus l'\xE9toile est grande, plus la table a de liaisons</span>
+    </div>`
+    );
+  }
+
+  // src/app/panels.js
+  function setupPanels(app) {
+    const { dom: dom2, state, tables } = app;
+    function updateStats() {
+      dom2.statTables.textContent = String(tables.length);
+      dom2.statFields.textContent = String(tables.reduce((n, t2) => n + t2.fields.length, 0));
+      dom2.statLinks.textContent = String(buildConnections(tables).length);
+      renderHealthPanel(
+        dom2.healthBody,
+        computeModelHealth(tables),
+        (tableId, fieldName) => fieldName ? app.jumpToField(tableId, fieldName) : app.jumpTo(tableId)
+      );
+    }
+    function updateEmptyStateOverlay() {
+      const shouldShow = isEffectivelyEmpty(tables) && !state.editMode && isStagingEmpty(state.staging);
+      dom2.emptyState.classList.toggle("is-visible", shouldShow);
+      [dom2.sidebar, dom2.canvasWrap, dom2.legend, dom2.healthPanel, dom2.zoomControls].forEach((el) => {
+        el.toggleAttribute("inert", shouldShow);
+      });
+    }
+    function updateStagingToolbar() {
+      const empty2 = isStagingEmpty(state.staging);
+      dom2.stagingCount.hidden = empty2;
+      dom2.discardStagingBtn.hidden = empty2;
+      dom2.commitSchemaBtn.hidden = empty2;
+      if (empty2) return;
+      const linkCount = stagedLinkCount(state.staging);
+      const fieldCount = stagedFieldCount(state.staging) - linkCount;
+      const tableCount = state.staging.tables.length;
+      const parts = [];
+      if (tableCount) parts.push(`${tableCount} table${tableCount > 1 ? "s" : ""}`);
+      if (fieldCount) parts.push(`${fieldCount} champ${fieldCount > 1 ? "s" : ""}`);
+      if (linkCount) parts.push(`${linkCount} liaison${linkCount > 1 ? "s" : ""}`);
+      dom2.stagingCount.textContent = `${parts.join(", ")} en attente`;
+    }
+    function bindPanelToggle(panelEl, buttonEl) {
+      buttonEl.addEventListener("click", () => {
+        const isCollapsed = panelEl.classList.toggle("is-collapsed");
+        buttonEl.setAttribute("aria-expanded", String(!isCollapsed));
+      });
+      panelEl.addEventListener("keydown", (e) => {
+        if (e.key !== "Escape" || panelEl.classList.contains("is-collapsed")) return;
+        panelEl.classList.add("is-collapsed");
+        buttonEl.setAttribute("aria-expanded", "false");
+        buttonEl.focus();
+      });
+    }
+    renderLegend(dom2.legendBody);
+    bindPanelToggle(dom2.legend, dom2.legendToggle);
+    bindPanelToggle(dom2.healthPanel, dom2.healthToggle);
+    updateStats();
+    Object.assign(app, { updateStats, updateEmptyStateOverlay, updateStagingToolbar });
   }
 
   // src/data/gristTypeMapping.js
@@ -15849,27 +16550,6 @@
     return byTableRef;
   }
 
-  // src/data/displayModel.js
-  function toDisplayField(f2) {
-    const field = { name: f2.name, type: f2.type, isStaged: true };
-    if (f2.ref) field.ref = f2.ref.id;
-    if (f2.choices && f2.choices.length) field.choices = f2.choices;
-    return field;
-  }
-  function buildDisplayTables(tables, staging) {
-    const realDisplay = tables.map((t2) => {
-      const stagedOwnFields = stagedFieldsForOwner(staging, "real", t2.id).map(toDisplayField);
-      return stagedOwnFields.length ? { ...t2, fields: [...t2.fields, ...stagedOwnFields] } : t2;
-    });
-    const stagedDisplay = staging.tables.map((t2) => ({
-      id: t2.name,
-      group: t2.group,
-      isStaged: true,
-      fields: stagedFieldsForOwner(staging, "staged", t2.name).map(toDisplayField)
-    }));
-    return [...realDisplay, ...stagedDisplay];
-  }
-
   // src/data/schemaCommit.js
   function buildAddTableActions(staging) {
     return staging.tables.map((t2) => buildAddTableAction(t2.name));
@@ -15945,714 +16625,41 @@
     return { missingTables, missingFields };
   }
 
-  // src/app.js
-  var SVG_NS2 = "http://www.w3.org/2000/svg";
-  function initApp(dom2, rawTables = TABLES, options = {}) {
-    const { isLiveGrist = false } = options;
-    dom2.demoBanner.hidden = isLiveGrist;
-    const tables = markBrokenReferences(rawTables);
-    const state = createState(tables);
-    dom2.statTables.textContent = String(tables.length);
-    dom2.statFields.textContent = String(tables.reduce((n, t2) => n + t2.fields.length, 0));
-    dom2.statLinks.textContent = String(buildConnections(tables).length);
-    const SEARCH_DELAY = 250;
-    let searchTimer = null;
-    let toastTimer = null;
-    function showToast(message) {
-      dom2.toast.textContent = message;
-      dom2.toast.classList.add("is-visible");
-      clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => dom2.toast.classList.remove("is-visible"), 6e3);
+  // src/render/confirmDialog.js
+  function showConfirmDialog(dom2, { message, confirmLabel = "Cr\xE9er", onConfirm, onCancel }) {
+    if (dom2.confirmDialog.classList.contains("is-visible")) return;
+    const opener = document.activeElement;
+    dom2.confirmMessage.textContent = message;
+    dom2.confirmConfirmBtn.textContent = confirmLabel;
+    dom2.confirmDialog.classList.add("is-visible");
+    dom2.confirmDialog.tabIndex = -1;
+    dom2.confirmDialog.focus();
+    function cleanup() {
+      dom2.confirmDialog.classList.remove("is-visible");
+      if (opener) opener.focus();
+      dom2.confirmConfirmBtn.removeEventListener("click", handleConfirm);
+      dom2.confirmCancelBtn.removeEventListener("click", handleCancel);
+      dom2.confirmDialog.removeEventListener("click", handleOverlayClick);
     }
-    function getDisplay() {
-      const displayTables = markBrokenReferences(buildDisplayTables(tables, state.staging));
-      const displayConnections = buildConnections(displayTables);
-      const displayOrphanIds = orphanTableIds(displayTables, displayConnections);
-      return { displayTables, displayConnections, displayOrphanIds };
+    function handleConfirm() {
+      cleanup();
+      onConfirm();
     }
-    function bindPanelToggle(panelEl, buttonEl) {
-      buttonEl.addEventListener("click", () => {
-        const isCollapsed = panelEl.classList.toggle("is-collapsed");
-        buttonEl.setAttribute("aria-expanded", String(!isCollapsed));
-      });
-      panelEl.addEventListener("keydown", (e) => {
-        if (e.key !== "Escape" || panelEl.classList.contains("is-collapsed")) return;
-        panelEl.classList.add("is-collapsed");
-        buttonEl.setAttribute("aria-expanded", "false");
-        buttonEl.focus();
-      });
+    function handleCancel() {
+      cleanup();
+      if (onCancel) onCancel();
     }
-    renderLegend(dom2.legendBody);
-    bindPanelToggle(dom2.legend, dom2.legendToggle);
-    function updateHealthPanel() {
-      renderHealthPanel(
-        dom2.healthBody,
-        computeModelHealth(tables),
-        (tableId, fieldName) => fieldName ? jumpToField(tableId, fieldName) : jumpTo(tableId)
-      );
+    function handleOverlayClick(e) {
+      if (e.target === dom2.confirmDialog) handleCancel();
     }
-    updateHealthPanel();
-    bindPanelToggle(dom2.healthPanel, dom2.healthToggle);
-    const tooltip = createTooltipController(dom2.tooltip, dom2.ttTable, dom2.ttName, dom2.ttType, dom2.ttExtra);
-    function applyZoom() {
-      dom2.canvasContent.style.transform = `scale(${state.zoom})`;
-      const zoomText = `${Math.round(state.zoom * 100)}%`;
-      dom2.zoomLevel.textContent = zoomText;
-      dom2.zoomLevel.setAttribute("aria-label", `${zoomText} \u2014 R\xE9initialiser le zoom`);
-    }
-    function setZoom(value) {
-      state.zoom = clampZoom(value);
-      applyZoom();
-    }
-    function setZoomAround(value, clientX, clientY) {
-      const rect = dom2.canvasWrap.getBoundingClientRect();
-      const contentX = (dom2.canvasWrap.scrollLeft + clientX - rect.left) / state.zoom;
-      const contentY = (dom2.canvasWrap.scrollTop + clientY - rect.top) / state.zoom;
-      setZoom(value);
-      dom2.canvasWrap.scrollLeft = contentX * state.zoom - (clientX - rect.left);
-      dom2.canvasWrap.scrollTop = contentY * state.zoom - (clientY - rect.top);
-    }
-    function fitToView() {
-      const view = currentView(getDisplay());
-      if (!view.tables.length) return;
-      const bounds = tablesBounds(view.tables, view.positions, CARD_W, cardHeight);
-      const viewport = { width: dom2.canvasWrap.clientWidth, height: dom2.canvasWrap.clientHeight };
-      state.zoom = computeFitZoom(bounds, viewport);
-      applyZoom();
-      const contentW = (bounds.maxX - bounds.minX) * state.zoom;
-      const contentH = (bounds.maxY - bounds.minY) * state.zoom;
-      dom2.canvasWrap.scrollLeft = bounds.minX * state.zoom - (viewport.width - contentW) / 2;
-      dom2.canvasWrap.scrollTop = bounds.minY * state.zoom - (viewport.height - contentH) / 2;
-    }
-    function updateEmptyStateOverlay() {
-      const shouldShow = isEffectivelyEmpty(tables) && !state.editMode && isStagingEmpty(state.staging);
-      dom2.emptyState.classList.toggle("is-visible", shouldShow);
-      [dom2.sidebar, dom2.canvasWrap, dom2.legend, dom2.healthPanel, dom2.zoomControls].forEach((el) => {
-        el.toggleAttribute("inert", shouldShow);
-      });
-    }
-    function updateStagingToolbar() {
-      const empty2 = isStagingEmpty(state.staging);
-      dom2.stagingCount.hidden = empty2;
-      dom2.discardStagingBtn.hidden = empty2;
-      dom2.commitSchemaBtn.hidden = empty2;
-      if (empty2) return;
-      const linkCount = stagedLinkCount(state.staging);
-      const fieldCount = stagedFieldCount(state.staging) - linkCount;
-      const tableCount = state.staging.tables.length;
-      const parts = [];
-      if (tableCount) parts.push(`${tableCount} table${tableCount > 1 ? "s" : ""}`);
-      if (fieldCount) parts.push(`${fieldCount} champ${fieldCount > 1 ? "s" : ""}`);
-      if (linkCount) parts.push(`${linkCount} liaison${linkCount > 1 ? "s" : ""}`);
-      dom2.stagingCount.textContent = `${parts.join(", ")} en attente`;
-    }
-    const FOCUS_TOP_PADDING = 30;
-    function currentView(display) {
-      if (!state.focusPositions && state.searchView) return searchResultView(display);
-      if (!state.focusPositions) {
-        return { tables: display.displayTables, connections: display.displayConnections, positions: state.positions };
-      }
-      const { displayTables, displayConnections } = focusSource(display);
-      const ids = focusTableIds(displayConnections, state.focused);
-      const tables2 = displayTables.filter((t2) => ids.has(t2.id));
-      const shown = new Set(tables2.map((t2) => t2.id));
-      const connections = displayConnections.filter((c2) => shown.has(c2.from) && shown.has(c2.to));
-      return { tables: tables2, connections, positions: state.focusPositions };
-    }
-    function searchResultView(display) {
-      const { query, isSummarized, positions } = state.searchView;
-      const ids = matchingTableIds(display.displayTables, query);
-      const source = isSummarized ? summarizeMatches(display.displayTables, query) : display.displayTables;
-      const all = isSummarized ? buildConnections(source) : display.displayConnections;
-      return {
-        tables: source.filter((t2) => ids.has(t2.id)),
-        connections: all.filter((c2) => ids.has(c2.from) && ids.has(c2.to)),
-        positions
-      };
-    }
-    function computeSearchView(display, query) {
-      const ids = matchingTableIds(display.displayTables, query);
-      if (ids.size === 0) return null;
-      const pick = (list) => list.filter((t2) => ids.has(t2.id));
-      const full = pick(display.displayTables);
-      const viewport = { width: dom2.canvasWrap.clientWidth, height: dom2.canvasWrap.clientHeight };
-      const fullPositions = searchLayout(full);
-      const fits = !needsFocusSummary(tablesBounds(full, fullPositions, CARD_W, cardHeight), viewport);
-      if (fits) return { query, isSummarized: false, positions: fullPositions };
-      return { query, isSummarized: true, positions: searchLayout(pick(summarizeMatches(display.displayTables, query))) };
-    }
-    function showSearchResults() {
-      if (state.editMode || state.focusPositions || state.search.trim() === "") return;
-      const searchView = computeSearchView(getDisplay(), state.search);
-      if (!searchView) {
-        closeSearchResults();
-        return;
-      }
-      if (!state.searchView) {
-        state.searchMemory = { zoom: state.zoom, scrollLeft: dom2.canvasWrap.scrollLeft, scrollTop: dom2.canvasWrap.scrollTop };
-      }
-      state.searchView = searchView;
-      renderAll();
-      fitToView();
-    }
-    function closeSearchResults() {
-      clearTimeout(searchTimer);
-      if (!state.searchView) return;
-      const memory = state.searchMemory;
-      state.searchView = null;
-      state.searchMemory = null;
-      if (state.focusPositions) {
-        state.focusMemory = memory;
-        return;
-      }
-      renderAll();
-      restoreView(memory);
-    }
-    function focusSource(display) {
-      if (!state.focusSummarized || !state.focused) return display;
-      const displayTables = summarizeLinkedTables(
-        display.displayTables,
-        display.displayConnections,
-        state.focused,
-        state.expandedIds
-      );
-      return { ...display, displayTables, displayConnections: buildConnections(displayTables) };
-    }
-    function currentPositions() {
-      return state.focusPositions || state.searchView && state.searchView.positions || state.positions;
-    }
-    function computeFocusPositions(rawDisplay) {
-      const display = focusSource(rawDisplay);
-      const focusedTable = tableById(display.displayTables, state.focused);
-      const linked = focusLinkedTablesOrdered(display.displayTables, display.displayConnections, state.focused);
-      state.focusPositions = focusLayout(focusedTable, linked);
-    }
-    function drawWires(view) {
-      const routes = state.focusPositions ? focusWireRoutes(view.connections, view.positions, state.focused) : null;
-      renderWires(dom2.wires, view.connections, view.positions, routes);
-      updateWireVisibility(dom2.wires, view.connections, state);
-      applyFocusStyles(dom2.canvasContent, view.connections, state.focused);
-    }
-    function updateFocusCanvasSize(tablesShown) {
-      const bounds = tablesBounds(tablesShown, state.focusPositions, CARD_W, cardHeight);
-      dom2.canvasContent.style.width = `${bounds.maxX + FOCUS_MARGIN}px`;
-      dom2.canvasContent.style.height = `${bounds.maxY + FOCUS_MARGIN}px`;
-    }
-    const CANVAS_MARGIN = 600;
-    function updateCanvasSize(tablesShown) {
-      if (!tablesShown.length) return;
-      const bounds = tablesBounds(tablesShown, currentPositions(), CARD_W, cardHeight);
-      const margin = state.searchView ? FOCUS_MARGIN : CANVAS_MARGIN;
-      dom2.canvasContent.style.width = `${bounds.maxX + margin}px`;
-      dom2.canvasContent.style.height = `${bounds.maxY + margin}px`;
-    }
-    function applySearch(displayTables, afterRender = false) {
-      const nothingToApply = afterRender && state.search.trim() === "";
-      if (!state.focusPositions && !nothingToApply) {
-        applySearchToCards(dom2.canvasContent, displayTables, state.search);
-      }
-      applySidebarSearch(dom2.sidebar, displayTables, state.search);
-    }
-    function setShowAll(showAll) {
-      state.showAll = showAll;
-      dom2.modeAllBtn.classList.toggle("active", showAll);
-      dom2.modeFocusBtn.classList.toggle("active", !showAll);
-      dom2.modeAllBtn.setAttribute("aria-pressed", String(showAll));
-      dom2.modeFocusBtn.setAttribute("aria-pressed", String(!showAll));
-    }
-    function updateDownloadButton() {
-      const hasDraft = !isStagingEmpty(state.staging);
-      const canDownloadFull = !hasDraft && state.showAll && tables.length > 0;
-      const canDownloadFocus = !hasDraft && !state.showAll && Boolean(state.focusPositions && state.focused);
-      dom2.downloadPdf.disabled = !(canDownloadFull || canDownloadFocus);
-      if (canDownloadFull) dom2.downloadPdf.title = "T\xE9l\xE9charger le mod\xE8le entier en PDF";
-      else if (canDownloadFocus) dom2.downloadPdf.title = "T\xE9l\xE9charger le focus en PDF";
-      else if (hasDraft) dom2.downloadPdf.title = "Validez ou annulez d'abord le brouillon du mode \xE9dition";
-      else if (tables.length === 0) dom2.downloadPdf.title = "Aucune table \xE0 t\xE9l\xE9charger";
-      else if (state.editMode) dom2.downloadPdf.title = "Passez sur \xAB Toutes les liaisons \xBB pour t\xE9l\xE9charger le mod\xE8le entier";
-      else dom2.downloadPdf.title = "Choisissez une table, ou passez sur \xAB Toutes les liaisons \xBB";
-    }
-    function downloadFocusPdf() {
-      const display = getDisplay();
-      const view = currentView(display);
-      const shownIds = new Set(view.tables.map((t2) => t2.id));
-      const fullTables = display.displayTables.filter((t2) => shownIds.has(t2.id));
-      const routes = focusWireRoutes(view.connections, view.positions, state.focused);
-      return exportFocusPdf({
-        shownTables: view.tables,
-        fullTables,
-        connections: view.connections,
-        positions: view.positions,
-        routes,
-        focusedId: state.focused,
-        date: /* @__PURE__ */ new Date()
-      });
-    }
-    function downloadPdf() {
-      if (dom2.downloadPdf.disabled) return;
-      try {
-        const fileName = state.showAll ? exportFullPdf({ tables, date: /* @__PURE__ */ new Date() }) : downloadFocusPdf();
-        showToast(`PDF t\xE9l\xE9charg\xE9 : ${fileName}`);
-      } catch {
-        showToast("Le PDF n'a pas pu \xEAtre cr\xE9\xE9.");
-      }
-    }
-    dom2.downloadPdf.addEventListener("click", downloadPdf);
-    function renderAll() {
-      tooltip.hide();
-      state.hoveredConn = null;
-      const display = getDisplay();
-      const { displayTables, displayConnections, displayOrphanIds } = display;
-      const linkCounts = linkCountsByTable(displayTables, displayConnections);
-      let memoryToRestore = null;
-      if (state.focusPositions) {
-        if (!tableById(displayTables, state.focused)) {
-          memoryToRestore = clearFocusState();
-        } else if (currentView(display).tables.some((t2) => !state.focusPositions[t2.id])) {
-          computeFocusPositions(display);
-        }
-      } else if (state.focused && !tableById(displayTables, state.focused)) {
-        state.focused = null;
-        dom2.focusBanner.classList.remove("is-visible");
-      }
-      if (!state.focusPositions && state.searchView && searchResultView(display).tables.length === 0) {
-        memoryToRestore = state.searchMemory;
-        state.searchView = null;
-        state.searchMemory = null;
-      }
-      if (!state.focusPositions && state.searchView && searchResultView(display).tables.some((t2) => !state.searchView.positions[t2.id])) {
-        state.searchView = computeSearchView(display, state.searchView.query);
-      }
-      const view = currentView(display);
-      if (state.focusPositions) updateFocusCanvasSize(view.tables);
-      else updateCanvasSize(view.tables);
-      renderSidebar(
-        dom2.sidebar,
-        displayTables,
-        state.focused,
-        (id) => setFocus(state.focused === id ? null : id),
-        displayOrphanIds
-      );
-      renderCards(dom2.canvasContent, view.tables, view.positions, displayOrphanIds, state.editMode, linkCounts);
-      attachCardBehaviors(
-        dom2.canvasContent,
-        currentPositions,
-        {
-          onAddField: (tableId, rowEl) => startFieldDraft(tableId, rowEl),
-          onRemoveStagedTable: (tableId) => removeStagedTableAndRerender(tableId),
-          onRemoveStagedField: (tableId, fieldName) => removeStagedFieldAndRerender(tableId, fieldName),
-          onLinkDragStart: (tableId, clientX, clientY) => startLinkDrag(tableId, clientX, clientY),
-          onCardMoved: () => {
-            if (state.focusPositions) updateFocusCanvasSize(view.tables);
-            else updateCanvasSize(view.tables);
-            drawWires({ ...view, positions: currentPositions() });
-          },
-          onCardToggled: (id) => setFocus(state.focused === id ? null : id),
-          // « + n autres champs » déplie la table, « Réduire » la replie :
-          // dans les deux cas le focus ne change pas. Dans les résultats de
-          // recherche (hors focus), « + n autres champs » ouvre le focus de la table.
-          onSummaryExpand: (id) => state.focusPositions ? setExpanded(id, true) : setFocus(id),
-          onSummaryCollapse: (id) => setExpanded(id, false),
-          onFieldHover: (row) => {
-            const table = tableById(displayTables, row.dataset.table);
-            const field = table.fields.find((f2) => f2.name === row.dataset.field);
-            tooltip.show(field, table.id);
-          },
-          onFieldMove: (event) => tooltip.move(event),
-          onFieldLeave: () => tooltip.hide(),
-          onRefEnter: (row) => {
-            state.hoveredConn = `${row.dataset.table}.${row.dataset.field}`;
-            updateWireVisibility(dom2.wires, view.connections, state);
-          },
-          onRefLeave: () => {
-            state.hoveredConn = null;
-            updateWireVisibility(dom2.wires, view.connections, state);
-          },
-          onRefJump: (targetId) => jumpTo(targetId),
-          onTableHover: (tableId) => tooltip.showTable(tableById(displayTables, tableId)),
-          onTableMove: (event) => tooltip.move(event),
-          onTableLeave: () => tooltip.hide()
-        },
-        () => state.zoom
-      );
-      drawWires(view);
-      updateDownloadButton();
-      updateStagingToolbar();
-      updateEmptyStateOverlay();
-      applySearch(displayTables, true);
-      if (memoryToRestore) restoreView(memoryToRestore);
-    }
-    async function refreshFromGrist() {
-      const freshTables = markBrokenReferences(await loadFromGrist());
-      freshTables.forEach((t2) => {
-        if (!state.positions[t2.id]) {
-          state.positions[t2.id] = { x: t2.x, y: t2.y };
-          state.defaultPositions[t2.id] = { x: t2.x, y: t2.y };
-        }
-      });
-      tables.length = 0;
-      tables.push(...freshTables);
-      dom2.statTables.textContent = String(tables.length);
-      dom2.statFields.textContent = String(tables.reduce((n, t2) => n + t2.fields.length, 0));
-      dom2.statLinks.textContent = String(buildConnections(tables).length);
-      updateHealthPanel();
-      renderAll();
-    }
-    function scrollBehavior() {
-      return window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
-    }
-    function scrollToCard(tableId) {
-      const card = dom2.canvasContent.querySelector(`.table-card[data-id="${CSS.escape(tableId)}"]`);
-      if (card) card.scrollIntoView({ behavior: scrollBehavior(), block: "center", inline: "center" });
-    }
-    function jumpTo(tableId) {
-      setFocus(tableId);
-      if (!state.focusPositions) scrollToCard(tableId);
-    }
-    function jumpToField(tableId, fieldName) {
-      setFocus(tableId);
-      const row = dom2.canvasContent.querySelector(
-        `.table-card[data-id="${CSS.escape(tableId)}"] .field-row[data-field="${CSS.escape(fieldName)}"]`
-      );
-      if (!row) {
-        if (!state.focusPositions) scrollToCard(tableId);
-        return;
-      }
-      if (!(state.focusPositions && isRowVisible(row))) {
-        row.scrollIntoView({ behavior: scrollBehavior(), block: "center", inline: "center" });
-      }
-      row.classList.remove("is-jump-target");
-      void row.offsetWidth;
-      row.classList.add("is-jump-target");
-      row.addEventListener("animationend", () => row.classList.remove("is-jump-target"), { once: true });
-    }
-    function isRowVisible(row) {
-      const rowRect = row.getBoundingClientRect();
-      const wrapRect = dom2.canvasWrap.getBoundingClientRect();
-      return rowRect.top >= wrapRect.top && rowRect.bottom <= wrapRect.top + dom2.canvasWrap.clientHeight && rowRect.left >= wrapRect.left && rowRect.right <= wrapRect.left + dom2.canvasWrap.clientWidth;
-    }
-    function refreshFocusStyles() {
-      const { displayTables, displayConnections, displayOrphanIds } = getDisplay();
-      applyFocusStyles(dom2.canvasContent, displayConnections, state.focused);
-      updateWireVisibility(dom2.wires, displayConnections, state);
-      updateDownloadButton();
-      renderSidebar(
-        dom2.sidebar,
-        displayTables,
-        state.focused,
-        (rowId) => setFocus(state.focused === rowId ? null : rowId),
-        displayOrphanIds
-      );
-      applySidebarSearch(dom2.sidebar, displayTables, state.search);
-    }
-    function clearFocusState() {
-      const memory = state.focusMemory;
-      state.focused = null;
-      state.focusPositions = null;
-      state.focusSummarized = false;
-      state.expandedIds.clear();
-      state.focusMemory = null;
-      dom2.focusBanner.classList.remove("is-visible");
-      return memory;
-    }
-    function restoreView(memory) {
-      state.zoom = memory.zoom;
-      applyZoom();
-      dom2.canvasWrap.scrollLeft = memory.scrollLeft;
-      dom2.canvasWrap.scrollTop = memory.scrollTop;
-    }
-    function frameFocusView(view) {
-      const bounds = tablesBounds(view.tables, view.positions, CARD_W, cardHeight);
-      const viewport = { width: dom2.canvasWrap.clientWidth, height: dom2.canvasWrap.clientHeight };
-      const allFit = computeFitZoom(bounds, viewport) >= FOCUS_MIN_ZOOM;
-      state.zoom = computeFocusZoom(bounds, viewport);
-      applyZoom();
-      if (allFit) {
-        const contentW = (bounds.maxX - bounds.minX) * state.zoom;
-        const contentH = (bounds.maxY - bounds.minY) * state.zoom;
-        dom2.canvasWrap.scrollLeft = bounds.minX * state.zoom - (viewport.width - contentW) / 2;
-        dom2.canvasWrap.scrollTop = bounds.minY * state.zoom - (viewport.height - contentH) / 2;
-      } else {
-        const pos = view.positions[state.focused];
-        dom2.canvasWrap.scrollLeft = (pos.x + CARD_W / 2) * state.zoom - viewport.width / 2;
-        dom2.canvasWrap.scrollTop = pos.y * state.zoom - FOCUS_TOP_PADDING;
-      }
-    }
-    function setExpanded(tableId, expand) {
-      if (!state.focusPositions || state.expandedIds.has(tableId) === expand) return;
-      const heightOf = () => {
-        const t2 = tableById(focusSource(getDisplay()).displayTables, tableId);
-        return t2 ? cardHeight(t2) : 0;
-      };
-      const before = heightOf();
-      if (expand) state.expandedIds.add(tableId);
-      else state.expandedIds.delete(tableId);
-      const delta = heightOf() - before;
-      if (delta !== 0) state.focusPositions = shiftTablesBelow(state.focusPositions, tableId, delta);
-      const { scrollLeft, scrollTop } = dom2.canvasWrap;
-      renderAll();
-      dom2.canvasWrap.scrollLeft = scrollLeft;
-      dom2.canvasWrap.scrollTop = scrollTop;
-      const selector = expand ? ".collapse-btn" : ".summary-row";
-      const button = dom2.canvasContent.querySelector(`.table-card[data-id="${CSS.escape(tableId)}"] ${selector}`);
-      if (button) button.focus({ preventScroll: true });
-    }
-    function enterFocus(id) {
-      const display = getDisplay();
-      if (!tableById(display.displayTables, id)) return;
-      if (state.focused === id && state.focusPositions) return;
-      if (!state.focusMemory) {
-        state.focusMemory = {
-          zoom: state.zoom,
-          scrollLeft: dom2.canvasWrap.scrollLeft,
-          scrollTop: dom2.canvasWrap.scrollTop
-        };
-      }
-      state.focused = id;
-      setShowAll(false);
-      state.expandedIds.clear();
-      dom2.focusBanner.classList.add("is-visible");
-      dom2.focusName.textContent = id;
-      state.focusSummarized = false;
-      computeFocusPositions(display);
-      const fullView = { ...currentView(display), positions: state.focusPositions };
-      const viewport = { width: dom2.canvasWrap.clientWidth, height: dom2.canvasWrap.clientHeight };
-      if (viewport.width > 0 && viewport.height > 0) {
-        const bounds = tablesBounds(fullView.tables, state.focusPositions, CARD_W, cardHeight);
-        if (needsFocusSummary(bounds, viewport)) {
-          state.focusSummarized = true;
-          computeFocusPositions(display);
-        }
-      }
-      renderAll();
-      frameFocusView(currentView(display));
-    }
-    function leaveFocus() {
-      if (!state.focusPositions) {
-        state.focused = null;
-        dom2.focusBanner.classList.remove("is-visible");
-        refreshFocusStyles();
-        return;
-      }
-      const memory = clearFocusState();
-      renderAll();
-      if (memory) restoreView(memory);
-    }
-    function setFocus(id) {
-      if (!id) {
-        leaveFocus();
-        if (!state.searchView) showSearchResults();
-      } else if (state.editMode) {
-        state.focused = id;
-        setShowAll(false);
-        dom2.focusBanner.classList.add("is-visible");
-        dom2.focusName.textContent = id;
-        refreshFocusStyles();
-      } else {
-        enterFocus(id);
-      }
-    }
-    function setEditMode(on) {
-      if (on) closeSearchResults();
-      if (state.focused) leaveFocus();
-      state.editMode = on;
-      dom2.editModeToggle.classList.toggle("is-active", on);
-      dom2.editModeToggle.setAttribute("aria-pressed", String(on));
-      dom2.editModeBanner.classList.toggle("is-visible", on);
-      if (!on) activeDraftCancel?.();
-      renderAll();
-      if (!on) showSearchResults();
-    }
-    dom2.editModeToggle.addEventListener("click", () => setEditMode(!state.editMode));
-    let activeDraftCancel = null;
-    function setActiveDraft(cancelFn) {
-      activeDraftCancel = cancelFn;
-      dom2.canvasContent.classList.add("is-drafting");
-      dom2.newTableBtn.disabled = true;
-    }
-    function clearActiveDraft() {
-      activeDraftCancel = null;
-      dom2.canvasContent.classList.remove("is-drafting");
-      dom2.newTableBtn.disabled = false;
-    }
-    function startNewTableDraft() {
-      if (activeDraftCancel) return;
-      const rect = dom2.canvasWrap.getBoundingClientRect();
-      const zoom = state.zoom || 1;
-      const cascade = state.staging.tables.length * 60;
-      const x3 = Math.max(0, (dom2.canvasWrap.scrollLeft + rect.width / 2) / zoom - CARD_W / 2) + cascade;
-      const y2 = Math.max(0, (dom2.canvasWrap.scrollTop + rect.height / 2) / zoom - 40) + cascade;
-      const card = createDraftTableCard({ x: x3, y: y2 });
-      dom2.canvasContent.appendChild(card);
-      setActiveDraft(cancelDraftTable);
-      const input = card.querySelector(".draft-name-input");
-      const addBtn = card.querySelector(".draft-create");
-      const cancelBtn = card.querySelector(".draft-cancel");
-      const errorEl = card.querySelector(".draft-error");
-      input.addEventListener("input", () => {
-        addBtn.disabled = sanitizeLabel(input.value).length === 0;
-      });
-      input.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" && !addBtn.disabled) addToStage();
-        if (e.key === "Escape") cancelDraftTable();
-      });
-      cancelBtn.addEventListener("click", () => cancelDraftTable());
-      addBtn.addEventListener("click", addToStage);
-      input.focus();
-      function cancelDraftTable() {
-        card.remove();
-        clearActiveDraft();
-      }
-      function addToStage() {
-        const name = sanitizeLabel(input.value);
-        if (!name) return;
-        const error = validateNewTableName(state.staging, tables, name);
-        if (error) {
-          errorEl.hidden = false;
-          errorEl.textContent = error;
-          return;
-        }
-        state.staging = addStagedTable(state.staging, name);
-        state.positions[name] = { x: x3, y: y2 };
-        state.defaultPositions[name] = { x: x3, y: y2 };
-        cancelDraftTable();
-        renderAll();
-      }
-    }
-    dom2.newTableBtn.addEventListener("click", () => startNewTableDraft());
-    function startFieldDraft(tableId, addRowEl) {
-      if (activeDraftCancel) return;
-      const owner = isStagedTableName(state.staging, tableId) ? { kind: "staged", id: tableId } : { kind: "real", id: tableId };
-      const row = createDraftFieldRow();
-      addRowEl.insertAdjacentElement("beforebegin", row);
-      addRowEl.hidden = true;
-      const card = addRowEl.closest(".table-card");
-      if (card) card.style.zIndex = "20";
-      setActiveDraft(cancelFieldDraft);
-      const nameInput = row.querySelector(".draft-field-name");
-      const typeSelect = row.querySelector(".draft-field-type");
-      const choicesInput = row.querySelector(".draft-field-choices");
-      const addBtn = row.querySelector(".draft-field-create");
-      const cancelBtn = row.querySelector(".draft-field-cancel");
-      const errorEl = row.querySelector(".draft-field-error");
-      function updateChoicesVisibility() {
-        choicesInput.hidden = !isChoiceLikeType(typeSelect.value);
-      }
-      nameInput.addEventListener("input", () => {
-        addBtn.disabled = sanitizeLabel(nameInput.value).length === 0;
-      });
-      nameInput.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" && !addBtn.disabled) addToStage();
-        if (e.key === "Escape") cancelFieldDraft();
-      });
-      typeSelect.addEventListener("change", updateChoicesVisibility);
-      choicesInput.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" && !addBtn.disabled) addToStage();
-        if (e.key === "Escape") cancelFieldDraft();
-      });
-      cancelBtn.addEventListener("click", () => cancelFieldDraft());
-      addBtn.addEventListener("click", addToStage);
-      nameInput.focus();
-      function cancelFieldDraft() {
-        row.remove();
-        addRowEl.hidden = false;
-        if (card) card.style.zIndex = "";
-        clearActiveDraft();
-      }
-      function addToStage() {
-        const name = sanitizeLabel(nameInput.value);
-        if (!name) return;
-        const error = validateNewFieldName(state.staging, tables, owner, name);
-        if (error) {
-          errorEl.hidden = false;
-          errorEl.textContent = error;
-          return;
-        }
-        const type = typeSelect.value;
-        const choices = isChoiceLikeType(type) ? parseChoiceOptions(choicesInput.value) : [];
-        state.staging = addStagedField(state.staging, owner, { name, type, choices });
-        cancelFieldDraft();
-        renderAll();
-      }
-    }
-    function removeStagedTableAndRerender(tableId) {
-      state.staging = removeStagedTable(state.staging, tableId);
-      renderAll();
-    }
-    function removeStagedFieldAndRerender(tableId, fieldName) {
-      const owner = isStagedTableName(state.staging, tableId) ? { kind: "staged", id: tableId } : { kind: "real", id: tableId };
-      state.staging = removeStagedField(state.staging, owner, fieldName);
-      renderAll();
-    }
-    let linkDragState = null;
-    function startLinkDrag(sourceId, clientX, clientY) {
-      if (activeDraftCancel) return;
-      const path = document.createElementNS(SVG_NS2, "path");
-      path.classList.add("wire", "is-drawing");
-      dom2.wires.appendChild(path);
-      linkDragState = { sourceId, path };
-      updateLinkDragPath(clientX, clientY);
-    }
-    function updateLinkDragPath(clientX, clientY) {
-      if (!linkDragState) return;
-      const rect = dom2.canvasWrap.getBoundingClientRect();
-      const a2 = tableAnchor(state.positions, linkDragState.sourceId, 0);
-      const b2 = canvasPointFromClient(
-        clientX,
-        clientY,
-        rect,
-        dom2.canvasWrap.scrollLeft,
-        dom2.canvasWrap.scrollTop,
-        state.zoom || 1
-      );
-      linkDragState.path.setAttribute("d", elbowPath(a2, b2));
-    }
-    function cancelLinkDrag() {
-      if (!linkDragState) return;
-      linkDragState.path.remove();
-      linkDragState = null;
-    }
-    window.addEventListener("mousemove", (e) => {
-      if (!linkDragState) return;
-      updateLinkDragPath(e.clientX, e.clientY);
-    });
-    window.addEventListener("mouseup", (e) => {
-      if (!linkDragState) return;
-      const { sourceId, path } = linkDragState;
-      path.remove();
-      linkDragState = null;
-      const targetCard = e.target.closest(".table-card");
-      if (!targetCard) return;
-      openLinkDraft(sourceId, targetCard.dataset.id);
-    });
-    window.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") cancelLinkDrag();
-    });
-    function targetFieldNames(targetId) {
-      if (isStagedTableName(state.staging, targetId)) {
-        return stagedFieldsForOwner(state.staging, "staged", targetId).map((f2) => f2.name);
-      }
-      const table = tableById(tables, targetId);
-      return table ? table.fields.map((f2) => f2.name) : [];
-    }
-    function openLinkDraft(sourceId, targetId) {
-      showLinkDraftDialog(dom2, {
-        sourceLabel: sourceId,
-        targetLabel: targetId,
-        defaultName: targetId,
-        displayFieldOptions: targetFieldNames(targetId),
-        onSubmit: (rawName, type, displayField) => {
-          const name = sanitizeLabel(rawName);
-          if (!name) return { error: "Le nom du champ ne peut pas \xEAtre vide." };
-          const owner = isStagedTableName(state.staging, sourceId) ? { kind: "staged", id: sourceId } : { kind: "real", id: sourceId };
-          const error = validateNewFieldName(state.staging, tables, owner, name);
-          if (error) return { error };
-          const ref = isStagedTableName(state.staging, targetId) ? { kind: "staged", id: targetId } : { kind: "real", id: targetId };
-          state.staging = addStagedField(state.staging, owner, { name, type, ref, displayField });
-          renderAll();
-        }
-      });
-    }
+    dom2.confirmConfirmBtn.addEventListener("click", handleConfirm);
+    dom2.confirmCancelBtn.addEventListener("click", handleCancel);
+    dom2.confirmDialog.addEventListener("click", handleOverlayClick);
+  }
+
+  // src/app/schemaSubmit.js
+  function setupSchemaSubmit(app) {
+    const { dom: dom2, state, tables, isLiveGrist } = app;
     function commitSchema() {
       if (isStagingEmpty(state.staging)) return;
       const summary = buildSchemaSummaryText(state.staging);
@@ -16681,208 +16688,254 @@ ${summary}`,
         if (f2.choices && f2.choices.length) field.choices = f2.choices;
         table.fields.push(field);
       });
-      dom2.statTables.textContent = String(tables.length);
-      dom2.statFields.textContent = String(tables.reduce((n, t2) => n + t2.fields.length, 0));
-      dom2.statLinks.textContent = String(buildConnections(tables).length);
-      updateHealthPanel();
+      app.updateStats();
+    }
+    function simulateSubmit() {
+      applyStagingLocally(state.staging);
+      state.staging = createStagingState();
+      app.renderAll();
+      app.showToast("Sch\xE9ma ajout\xE9 (simulation locale, hors document Grist).");
+    }
+    async function refreshFromGrist() {
+      const freshTables = markBrokenReferences(await loadFromGrist());
+      freshTables.forEach((t2) => {
+        if (!state.positions[t2.id]) {
+          state.positions[t2.id] = { x: t2.x, y: t2.y };
+          state.defaultPositions[t2.id] = { x: t2.x, y: t2.y };
+        }
+      });
+      tables.length = 0;
+      tables.push(...freshTables);
+      app.updateStats();
+      app.renderAll();
+    }
+    async function writeTables(staging, progress) {
+      const tableActions = buildAddTableActions(staging);
+      if (!tableActions.length) return { fields: staging.fields, tableNames: {} };
+      const { tableRows: beforeRows } = await fetchRawGristMetadata();
+      await applyActionsToGrist(tableActions);
+      progress.phase = "relecture";
+      const { tableRows: afterRows } = await fetchRawGristMetadata();
+      const tableNames = resolveStagedTableNames(staging.tables, beforeRows, afterRows);
+      return { fields: resolveStagedFieldReferences(staging.fields, tableNames), tableNames };
+    }
+    async function writeExtraSettings(fields) {
+      try {
+        const { tableRows, columnRows } = await fetchRawGristMetadata();
+        const visibleColActions = buildVisibleColActions({ fields }, tableRows, columnRows);
+        if (visibleColActions.length) await applyActionsToGrist(visibleColActions);
+        const rawDataSectionByTableRef = await fetchRawDataSectionsByTableRef();
+        const rawDataFieldActions = buildRawDataFieldActions(fields, tableRows, columnRows, rawDataSectionByTableRef);
+        if (rawDataFieldActions.length) await applyActionsToGrist(rawDataFieldActions);
+        return "";
+      } catch {
+        return " (certains r\xE9glages annexes \u2014 colonne \xE0 afficher des liaisons, visibilit\xE9 dans Donn\xE9es brutes \u2014 n'ont pas pu \xEAtre appliqu\xE9s automatiquement ; v\xE9rifie dans Grist si besoin.)";
+      }
+    }
+    async function writeSchema(staging, progress) {
+      const { fields, tableNames } = await writeTables(staging, progress);
+      state.staging = { tables: [], fields };
+      progress.phase = "champs";
+      const columnActions = buildAddColumnActions({ fields });
+      if (columnActions.length) await applyActionsToGrist(columnActions);
+      state.staging = createStagingState();
+      const warning = await writeExtraSettings(fields);
+      await refreshFromGrist();
+      return submitReport(findMissingSchemaItems({ tables: staging.tables, fields }, tables, tableNames), warning);
+    }
+    function submitReport({ missingTables, missingFields }, warning) {
+      if (missingTables.length === 0 && missingFields.length === 0) {
+        return `Sch\xE9ma valid\xE9 \u2014 tout appara\xEEt bien dans le document.${warning}`;
+      }
+      const parts = [];
+      if (missingTables.length) parts.push(`tables : ${missingTables.join(", ")}`);
+      if (missingFields.length) parts.push(`champs : ${missingFields.join(", ")}`);
+      return `Sch\xE9ma envoy\xE9, mais certains \xE9l\xE9ments n'apparaissent pas tels quels (${parts.join(" ; ")}) \u2014 v\xE9rifie dans Grist.`;
+    }
+    function failureReport(phase, err2) {
+      const message = err2 && err2.message ? err2.message : err2;
+      if (phase === "tables") {
+        return `\xC9chec de la cr\xE9ation des tables : ${message} \u2014 le brouillon est conserv\xE9, rien n'a \xE9t\xE9 \xE9crit.`;
+      }
+      if (phase === "relecture") {
+        return `Les tables ont \xE9t\xE9 cr\xE9\xE9es, mais le document n'a pas pu \xEAtre relu : ${message}. Recharge le widget avant de continuer : valider de nouveau cr\xE9erait ces tables en double.`;
+      }
+      return `Les tables ont \xE9t\xE9 cr\xE9\xE9es, mais l'ajout des colonnes a \xE9chou\xE9 : ${message} \u2014 le brouillon des champs est conserv\xE9, tu peux r\xE9essayer.`;
     }
     let isSubmitting = false;
     async function submitSchema() {
       if (isSubmitting) return;
-      const stagingSnapshot = state.staging;
       if (!isLiveGrist) {
-        applyStagingLocally(stagingSnapshot);
-        state.staging = createStagingState();
-        renderAll();
-        showToast("Sch\xE9ma ajout\xE9 (simulation locale, hors document Grist).");
+        simulateSubmit();
         return;
       }
+      isSubmitting = true;
       dom2.commitSchemaBtn.disabled = true;
       dom2.discardStagingBtn.disabled = true;
-      isSubmitting = true;
-      let phase = "tables";
+      const progress = { phase: "tables" };
       try {
-        const tableActions = buildAddTableActions(stagingSnapshot);
-        let resolvedFields = stagingSnapshot.fields;
-        let resolvedTableNames = {};
-        if (tableActions.length) {
-          const { tableRows: beforeRows } = await fetchRawGristMetadata();
-          await applyActionsToGrist(tableActions);
-          phase = "relecture";
-          const { tableRows: afterRows } = await fetchRawGristMetadata();
-          resolvedTableNames = resolveStagedTableNames(stagingSnapshot.tables, beforeRows, afterRows);
-          resolvedFields = resolveStagedFieldReferences(stagingSnapshot.fields, resolvedTableNames);
-        }
-        state.staging = { tables: [], fields: resolvedFields };
-        phase = "champs";
-        const columnActions = buildAddColumnActions({ fields: resolvedFields });
-        if (columnActions.length) await applyActionsToGrist(columnActions);
-        state.staging = createStagingState();
-        let extraStepsWarning = "";
-        try {
-          const { tableRows, columnRows } = await fetchRawGristMetadata();
-          const visibleColActions = buildVisibleColActions({ fields: resolvedFields }, tableRows, columnRows);
-          if (visibleColActions.length) await applyActionsToGrist(visibleColActions);
-          const rawDataSectionByTableRef = await fetchRawDataSectionsByTableRef();
-          const rawDataFieldActions = buildRawDataFieldActions(
-            resolvedFields,
-            tableRows,
-            columnRows,
-            rawDataSectionByTableRef
-          );
-          if (rawDataFieldActions.length) await applyActionsToGrist(rawDataFieldActions);
-        } catch (extraStepsErr) {
-          extraStepsWarning = " (certains r\xE9glages annexes \u2014 colonne \xE0 afficher des liaisons, visibilit\xE9 dans Donn\xE9es brutes \u2014 n'ont pas pu \xEAtre appliqu\xE9s automatiquement ; v\xE9rifie dans Grist si besoin.)";
-        }
-        await refreshFromGrist();
-        const { missingTables, missingFields } = findMissingSchemaItems(
-          { tables: stagingSnapshot.tables, fields: resolvedFields },
-          tables,
-          resolvedTableNames
-        );
-        if (missingTables.length === 0 && missingFields.length === 0) {
-          showToast(`Sch\xE9ma valid\xE9 \u2014 tout appara\xEEt bien dans le document.${extraStepsWarning}`);
-        } else {
-          const parts = [];
-          if (missingTables.length) parts.push(`tables : ${missingTables.join(", ")}`);
-          if (missingFields.length) parts.push(`champs : ${missingFields.join(", ")}`);
-          showToast(
-            `Sch\xE9ma envoy\xE9, mais certains \xE9l\xE9ments n'apparaissent pas tels quels (${parts.join(" ; ")}) \u2014 v\xE9rifie dans Grist.`
-          );
-        }
+        app.showToast(await writeSchema(state.staging, progress));
       } catch (err2) {
-        const message = err2 && err2.message ? err2.message : err2;
-        if (phase === "tables") {
-          showToast(`\xC9chec de la cr\xE9ation des tables : ${message} \u2014 le brouillon est conserv\xE9, rien n'a \xE9t\xE9 \xE9crit.`);
-        } else if (phase === "relecture") {
-          showToast(
-            `Les tables ont \xE9t\xE9 cr\xE9\xE9es, mais le document n'a pas pu \xEAtre relu : ${message}. Recharge le widget avant de continuer : valider de nouveau cr\xE9erait ces tables en double.`
-          );
-        } else {
-          showToast(
-            `Les tables ont \xE9t\xE9 cr\xE9\xE9es, mais l'ajout des colonnes a \xE9chou\xE9 : ${message} \u2014 le brouillon des champs est conserv\xE9, tu peux r\xE9essayer.`
-          );
-          try {
-            await refreshFromGrist();
-          } catch {
-          }
+        app.showToast(failureReport(progress.phase, err2));
+        if (progress.phase === "champs") {
+          await refreshFromGrist().catch(() => {
+          });
         }
       } finally {
         isSubmitting = false;
         dom2.commitSchemaBtn.disabled = false;
         dom2.discardStagingBtn.disabled = false;
-        renderAll();
+        app.renderAll();
       }
     }
     function discardStaging() {
       if (isStagingEmpty(state.staging)) return;
       state.staging = createStagingState();
-      renderAll();
+      app.renderAll();
     }
     dom2.commitSchemaBtn.addEventListener("click", () => commitSchema());
     dom2.discardStagingBtn.addEventListener("click", () => discardStaging());
+  }
+
+  // src/app/searchResults.js
+  var SEARCH_DELAY = 250;
+  function setupSearchResults(app) {
+    const { dom: dom2, state } = app;
+    let searchTimer = null;
+    function searchResultView(display) {
+      const { query, isSummarized, positions } = state.searchView;
+      const ids = matchingTableIds(display.displayTables, query);
+      const source = isSummarized ? summarizeMatches(display.displayTables, query) : display.displayTables;
+      const all = isSummarized ? buildConnections(source) : display.displayConnections;
+      return {
+        tables: source.filter((t2) => ids.has(t2.id)),
+        connections: all.filter((c2) => ids.has(c2.from) && ids.has(c2.to)),
+        positions
+      };
+    }
+    function computeSearchView(display, query) {
+      const ids = matchingTableIds(display.displayTables, query);
+      if (ids.size === 0) return null;
+      const pick = (list) => list.filter((t2) => ids.has(t2.id));
+      const full = pick(display.displayTables);
+      const fullPositions = searchLayout(full);
+      const fits = !needsFocusSummary(tablesBounds(full, fullPositions, CARD_W, cardHeight), app.viewportSize());
+      if (fits) return { query, isSummarized: false, positions: fullPositions };
+      return { query, isSummarized: true, positions: searchLayout(pick(summarizeMatches(display.displayTables, query))) };
+    }
+    function showSearchResults() {
+      if (state.editMode || state.focusPositions || state.search.trim() === "") return;
+      const searchView = computeSearchView(app.getDisplay(), state.search);
+      if (!searchView) {
+        closeSearchResults();
+        return;
+      }
+      if (!state.searchView) state.searchMemory = app.rememberView();
+      state.searchView = searchView;
+      app.renderAll();
+      app.fitToView();
+    }
+    function closeSearchResults() {
+      clearTimeout(searchTimer);
+      if (!state.searchView) return;
+      const memory = state.searchMemory;
+      state.searchView = null;
+      state.searchMemory = null;
+      if (state.focusPositions) {
+        state.focusMemory = memory;
+        return;
+      }
+      app.renderAll();
+      app.restoreView(memory);
+    }
+    function clearSearch() {
+      dom2.search.value = "";
+      state.search = "";
+      closeSearchResults();
+      app.applySearch(app.getDisplay().displayTables);
+    }
     dom2.search.addEventListener("input", (e) => {
       state.search = e.target.value;
       clearTimeout(searchTimer);
       const isEmpty = state.search.trim() === "";
-      if (!isEmpty && state.focusPositions) leaveFocus();
-      applySearch(getDisplay().displayTables);
+      if (!isEmpty && state.focusPositions) app.leaveFocus();
+      app.applySearch(app.getDisplay().displayTables);
       if (isEmpty) closeSearchResults();
       else searchTimer = setTimeout(showSearchResults, SEARCH_DELAY);
     });
-    dom2.modeFocusBtn.addEventListener("click", () => {
-      setShowAll(false);
-      updateWireVisibility(dom2.wires, currentView(getDisplay()).connections, state);
-      updateDownloadButton();
-    });
-    dom2.modeAllBtn.addEventListener("click", () => {
-      setShowAll(true);
-      if (state.focused) {
-        leaveFocus();
-        if (!state.searchView) showSearchResults();
-      }
-      updateWireVisibility(dom2.wires, currentView(getDisplay()).connections, state);
-      updateDownloadButton();
-    });
-    dom2.focusClear.addEventListener("click", () => setFocus(null));
-    dom2.resetLayout.addEventListener("click", () => {
-      if (state.focusPositions) leaveFocus();
-      dom2.search.value = "";
-      state.search = "";
-      closeSearchResults();
-      applySearch(getDisplay().displayTables);
-      const positions = resetPositions(state);
-      dom2.canvasContent.querySelectorAll(".table-card").forEach((card) => {
-        const pos = positions[card.dataset.id];
-        if (!pos) return;
-        card.style.left = `${pos.x}px`;
-        card.style.top = `${pos.y}px`;
-      });
-      drawWires(currentView(getDisplay()));
-      updateCanvasSize(getDisplay().displayTables);
-      fitToView();
-    });
-    let panState = null;
-    function isBackgroundTarget(target) {
-      return target === dom2.canvasWrap || target === dom2.canvasContent || target === dom2.wires;
+    Object.assign(app, { searchResultView, computeSearchView, showSearchResults, closeSearchResults, clearSearch });
+  }
+
+  // src/app/viewport.js
+  var CANVAS_MARGIN = 600;
+  function setupViewport(app) {
+    const { dom: dom2, state } = app;
+    function applyZoom() {
+      dom2.canvasContent.style.transform = `scale(${state.zoom})`;
+      const zoomText = `${Math.round(state.zoom * 100)}%`;
+      dom2.zoomLevel.textContent = zoomText;
+      dom2.zoomLevel.setAttribute("aria-label", `${zoomText} \u2014 R\xE9initialiser le zoom`);
     }
-    function isOnScrollbar(e) {
+    function setExactZoom(value) {
+      state.zoom = value;
+      applyZoom();
+    }
+    function setZoom(value) {
+      setExactZoom(clampZoom(value));
+    }
+    function setZoomAround(value, clientX, clientY) {
       const rect = dom2.canvasWrap.getBoundingClientRect();
-      return e.clientX - rect.left >= dom2.canvasWrap.clientWidth || e.clientY - rect.top >= dom2.canvasWrap.clientHeight;
+      const contentX = (dom2.canvasWrap.scrollLeft + clientX - rect.left) / state.zoom;
+      const contentY = (dom2.canvasWrap.scrollTop + clientY - rect.top) / state.zoom;
+      setZoom(value);
+      dom2.canvasWrap.scrollLeft = contentX * state.zoom - (clientX - rect.left);
+      dom2.canvasWrap.scrollTop = contentY * state.zoom - (clientY - rect.top);
     }
-    function isCardBodyTarget(target) {
-      return Boolean(
-        target.closest(".table-card:not(.is-draft) .card-body") && !target.closest("button, input, select, textarea, .add-field-row, .is-draft-field")
-      );
+    function viewportSize() {
+      return { width: dom2.canvasWrap.clientWidth, height: dom2.canvasWrap.clientHeight };
     }
-    function activatePan() {
-      panState.isActive = true;
-      dom2.canvasWrap.setPointerCapture(panState.pointerId);
-      dom2.canvasWrap.classList.add("is-panning");
+    function centerOn(bounds) {
+      const viewport = viewportSize();
+      const contentW = (bounds.maxX - bounds.minX) * state.zoom;
+      const contentH = (bounds.maxY - bounds.minY) * state.zoom;
+      dom2.canvasWrap.scrollLeft = bounds.minX * state.zoom - (viewport.width - contentW) / 2;
+      dom2.canvasWrap.scrollTop = bounds.minY * state.zoom - (viewport.height - contentH) / 2;
     }
-    dom2.canvasWrap.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0 || panState && panState.isActive) return;
-      const onBackground = isBackgroundTarget(e.target);
-      if (!onBackground && !isCardBodyTarget(e.target) || isOnScrollbar(e)) return;
-      panState = {
-        pointerId: e.pointerId,
-        x: e.clientX,
-        y: e.clientY,
-        scrollLeft: dom2.canvasWrap.scrollLeft,
-        scrollTop: dom2.canvasWrap.scrollTop,
-        onBackground,
-        isActive: false
-      };
-      if (!onBackground) return;
-      activatePan();
-      e.preventDefault();
-      dom2.canvasWrap.focus({ preventScroll: true });
-    });
-    dom2.canvasWrap.addEventListener("pointermove", (e) => {
-      if (!panState || e.pointerId !== panState.pointerId) return;
-      if (e.buttons === 0) {
-        endPan(e, true);
+    function fitToView() {
+      const view = app.currentView(app.getDisplay());
+      if (!view.tables.length) return;
+      const bounds = tablesBounds(view.tables, view.positions, CARD_W, cardHeight);
+      setExactZoom(computeFitZoom(bounds, viewportSize()));
+      centerOn(bounds);
+    }
+    function rememberView() {
+      return { zoom: state.zoom, scrollLeft: dom2.canvasWrap.scrollLeft, scrollTop: dom2.canvasWrap.scrollTop };
+    }
+    function restoreView(memory) {
+      setExactZoom(memory.zoom);
+      dom2.canvasWrap.scrollLeft = memory.scrollLeft;
+      dom2.canvasWrap.scrollTop = memory.scrollTop;
+    }
+    function updateCanvasSize(tablesShown) {
+      if (!tablesShown.length) return;
+      const bounds = tablesBounds(tablesShown, app.currentPositions(), CARD_W, cardHeight);
+      const margin = state.focusPositions || state.searchView ? FOCUS_MARGIN : CANVAS_MARGIN;
+      dom2.canvasContent.style.width = `${bounds.maxX + margin}px`;
+      dom2.canvasContent.style.height = `${bounds.maxY + margin}px`;
+    }
+    function fitWhenReady() {
+      const hasSize = () => dom2.canvasWrap.clientWidth > 0 && dom2.canvasWrap.clientHeight > 0;
+      if (hasSize()) {
+        fitToView();
         return;
       }
-      if (!panState.isActive) {
-        if (!isDrag(panState.x, panState.y, e.clientX, e.clientY)) return;
-        tooltip.hide();
-        activatePan();
-      }
-      const next = panScroll(panState, e.clientX, e.clientY);
-      dom2.canvasWrap.scrollLeft = next.scrollLeft;
-      dom2.canvasWrap.scrollTop = next.scrollTop;
-    });
-    function endPan(e, cancelled) {
-      if (!panState || e.pointerId !== panState.pointerId) return;
-      const wasDrag = isDrag(panState.x, panState.y, e.clientX, e.clientY);
-      const { onBackground } = panState;
-      panState = null;
-      dom2.canvasWrap.classList.remove("is-panning");
-      if (onBackground && !cancelled && !wasDrag) setFocus(null);
+      const observer = new ResizeObserver(() => {
+        if (!hasSize()) return;
+        observer.disconnect();
+        fitToView();
+      });
+      observer.observe(dom2.canvasWrap);
     }
-    dom2.canvasWrap.addEventListener("pointerup", (e) => endPan(e, false));
-    dom2.canvasWrap.addEventListener("pointercancel", (e) => endPan(e, true));
     dom2.zoomIn.addEventListener("click", () => setZoom(state.zoom * ZOOM_STEP));
     dom2.zoomOut.addEventListener("click", () => setZoom(state.zoom / ZOOM_STEP));
     dom2.zoomLevel.addEventListener("click", () => setZoom(1));
@@ -16898,19 +16951,71 @@ ${summary}`,
       },
       { passive: false }
     );
-    renderAll();
-    if (dom2.canvasWrap.clientWidth > 0 && dom2.canvasWrap.clientHeight > 0) {
-      fitToView();
-    } else {
-      const observer = new ResizeObserver(() => {
-        if (dom2.canvasWrap.clientWidth > 0 && dom2.canvasWrap.clientHeight > 0) {
-          observer.disconnect();
-          fitToView();
-        }
+    Object.assign(app, {
+      setExactZoom,
+      viewportSize,
+      centerOn,
+      fitToView,
+      rememberView,
+      restoreView,
+      updateCanvasSize,
+      fitWhenReady
+    });
+  }
+
+  // src/app.js
+  function initApp(dom2, rawTables = TABLES, options = {}) {
+    const { isLiveGrist = false } = options;
+    dom2.demoBanner.hidden = isLiveGrist;
+    const tables = markBrokenReferences(rawTables);
+    const state = createState(tables);
+    const app = {
+      dom: dom2,
+      state,
+      tables,
+      isLiveGrist,
+      showToast: createToast(dom2.toast),
+      tooltip: createTooltipController(dom2.tooltip, dom2.ttTable, dom2.ttName, dom2.ttType, dom2.ttExtra)
+    };
+    setupViewport(app);
+    setupDisplay(app);
+    setupPanels(app);
+    setupFocusMode(app);
+    setupSearchResults(app);
+    setupDownloadPdf(app);
+    setupEditMode(app);
+    setupLinkDrawing(app);
+    setupSchemaSubmit(app);
+    setupPanDrag(app);
+    dom2.modeFocusBtn.addEventListener("click", () => {
+      app.setShowAll(false);
+      app.refreshWires();
+      app.updateDownloadButton();
+    });
+    dom2.modeAllBtn.addEventListener("click", () => {
+      app.setShowAll(true);
+      if (state.focused) app.leaveFocusToResults();
+      app.refreshWires();
+      app.updateDownloadButton();
+    });
+    dom2.resetLayout.addEventListener("click", () => {
+      if (state.focusPositions) app.leaveFocus();
+      app.clearSearch();
+      const positions = resetPositions(state);
+      dom2.canvasContent.querySelectorAll(".table-card").forEach((card) => {
+        const pos = positions[card.dataset.id];
+        if (!pos) return;
+        card.style.left = `${pos.x}px`;
+        card.style.top = `${pos.y}px`;
       });
-      observer.observe(dom2.canvasWrap);
-    }
-    return { state, setFocus };
+      const view = app.currentView(app.getDisplay());
+      app.drawWires(view);
+      app.updateCanvasSize(view.tables);
+      app.fitToView();
+    });
+    app.renderAll();
+    app.fitWhenReady();
+    return { state, setFocus: app.setFocus };
   }
 
   // src/data/resolveSource.js

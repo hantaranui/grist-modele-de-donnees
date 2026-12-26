@@ -17,6 +17,11 @@ export function isStagedTableName(staging, id) {
   return staging.tables.some((t) => t.name === id);
 }
 
+// À qui appartient un nouveau champ : une table réelle, ou une table elle-même en brouillon.
+export function ownerOf(staging, tableId) {
+  return { kind: isStagedTableName(staging, tableId) ? "staged" : "real", id: tableId };
+}
+
 function sameOwner(a, b) {
   return a.kind === b.kind && a.id === b.id;
 }
