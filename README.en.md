@@ -52,7 +52,8 @@ It is made for anyone who uses Grist, even without knowing how to code.
 | 📄 | **PDF export** | Download the current focus or the whole model. |
 | 🩺 | **Model health** | A panel points out things to check, such as a reference to a deleted table or an empty column. |
 | 🖊️ | **Edit mode** | Prepare tables, fields and links, then confirm to create them in Grist. |
-| 🌗 | **Light and dark themes** | The widget follows your computer's or browser's setting. |
+| 🌗 | **Light and dark themes** | The widget follows your device's or browser's setting. |
+| 📱 | **Phone version** | Linked tables are stacked under the chosen table, and the actions move to the bottom of the screen. |
 
 ### 🎯 Focus mode
 
@@ -96,8 +97,8 @@ You don't need a Grist account. The demo shows a fictional library and nothing i
 
 ## 🚧 Known limits
 
-- The widget is designed for a computer screen.
-- The cards and the sidebar cannot be reached with the keyboard yet.
+- Edit mode is not available on phones: it is designed for a computer.
+- With the keyboard, you can choose a table from the list, but the cards cannot be reached yet.
 - If you change the structure elsewhere in Grist, reload the widget to see the change.
 - The widget does not work embedded (iframe) in a web page other than Grist. Use a link instead.
 
@@ -120,7 +121,7 @@ src/
   main.js      entry point: detects Grist, loads the data, starts the widget
   app.js       starts the widget and connects the parts in src/app/
   app/         one part per file: display, zoom, focus, search,
-               panning, edit mode, saving to Grist, PDF
+               panning, edit mode, saving to Grist, PDF, phone
   data/        reading from and writing to Grist, demo data
   render/      drawing on screen (cards, links, panels, dialogs) and in the PDF
   *.js         calculations without a screen: links, layout, zoom, search…
@@ -153,4 +154,4 @@ Designed and directed by **Hanta** ([@hantaranui](https://github.com/hantaranui)
 
 The PDF is created with [jsPDF](https://github.com/parallax/jsPDF).
 
-**MIT** license.
+[MIT](LICENSE) license.

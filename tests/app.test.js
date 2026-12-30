@@ -1,13 +1,14 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   startDemo, startInGrist, settle, byId, cards, cardIds, cardOf, visibleWires, isShown, view,
-  click, type, press, search, dragWithMouse, dragWithPointer, clickTitle, stageTable, stageField
+  click, type, press, search, dragWithMouse, dragWithPointer, clickTitle, stageTable, stageField, resizeScreen
 } from "./helpers/startWidget.js";
 
 // Tests des gestes : ils démarrent le vrai widget et vérifient ce que voit la
 // personne. Seule exception : pour simuler Grist, tests/helpers/startWidget.js
 // remplace trois fichiers de src/data/, donc par leur chemin.
 const ALL_TABLES = 9;
+const PHONE = { width: 390, height: 530, isPhone: true };
 const healthCounts = () => [...document.querySelectorAll("#health-body .health-count")].map((el) => Number(el.textContent));
 const row = (tableId, field) => cardOf(tableId).querySelector(`[data-field="${field}"]`);
 
@@ -199,6 +200,18 @@ describe("déplacement et zoom", () => {
     expect(byId("search").value).toBe("");
     expect(view().positions).toEqual(before);
     expect(visibleWires()).toHaveLength(0);
+  });
+
+  it("« Réinitialiser » éteint « Toutes les liaisons » et rend la vue de départ", () => {
+    const start = view();
+    click(byId("mode-all"));
+    click(byId("zoom-in"));
+    click(byId("reset-layout"));
+    expect(view()).toEqual(start);
+    expect(visibleWires()).toHaveLength(0);
+    expect(byId("mode-all").getAttribute("aria-pressed")).toBe("false");
+    expect(byId("mode-focus").getAttribute("aria-pressed")).toBe("true");
+    expect(byId("download-pdf").disabled).toBe(true);
   });
 
   it("les boutons et Ctrl + molette changent le zoom, la molette seule non", () => {
@@ -453,5 +466,204 @@ describe("bouton « Télécharger »", () => {
     const request = exportFocusPdf.mock.lastCall[0];
     expect(request.focusedId).toBe("Livres");
     expect(request.fullTables.map((t) => t.id).sort()).toEqual(["Adherents", "Exemplaires", "Livres"]);
+  });
+
+  it("depuis un téléphone, le PDF garde le rangement en colonnes", async () => {
+    await startDemo(PHONE);
+    click(byId("phone-pdf"));
+    const { positions } = exportFocusPdf.mock.lastCall[0];
+    expect(new Set(Object.values(positions).map(({ x }) => x)).size).toBe(3);
+  });
+});
+
+describe("sur téléphone", () => {
+  const topOf = (id) => parseFloat(cardOf(id).style.top);
+  const isExpanded = (id) => byId(id).getAttribute("aria-expanded") === "true";
+  const tapInList = (id) => click(document.querySelector(`.sidebar-row[data-table="${id}"]`));
+
+  beforeEach(() => startDemo(PHONE));
+
+  it("s'ouvre sur « Livres », avec ses tables liées empilées dessous", () => {
+    expect(document.body.classList.contains("is-phone")).toBe(true);
+    expect(byId("focus-name").textContent).toBe("Livres");
+    expect(cardIds()).toEqual(["Adherents", "Exemplaires", "Livres"]);
+    expect(topOf("Livres")).toBeLessThan(topOf("Exemplaires"));
+    expect(topOf("Exemplaires")).toBeLessThan(topOf("Adherents"));
+    expect(new Set(cards().map((card) => card.style.left)).size).toBe(1);
+    expect(visibleWires()).toHaveLength(2);
+  });
+
+  it("choisir une table dans la liste l'affiche et ferme la liste", () => {
+    click(byId("phone-tables"));
+    expect(isExpanded("phone-tables")).toBe(true);
+    tapInList("Abonnements");
+    expect(byId("focus-name").textContent).toBe("Abonnements");
+    expect(isExpanded("phone-tables")).toBe(false);
+  });
+
+  it("toucher le fond, ou la table déjà choisie, ne quitte pas la table", () => {
+    dragWithPointer(byId("canvas-wrap"), 0, 0);
+    clickTitle("Livres");
+    expect(cardIds()).toEqual(["Adherents", "Exemplaires", "Livres"]);
+  });
+
+  it.each(["legend", "health"])("toucher le titre du volet « %s » le ferme", (name) => {
+    click(byId(`phone-${name}`));
+    click(byId(`${name}-toggle`));
+    expect(byId(name === "legend" ? "legend" : "health-panel").classList.contains("is-collapsed")).toBe(true);
+    expect(isExpanded(`phone-${name}`)).toBe(false);
+    expect(document.body.classList.contains("has-sheet")).toBe(false);
+  });
+
+  it("un seul volet à la fois ; le fond sombre et Échap les ferment", () => {
+    click(byId("phone-legend"));
+    click(byId("phone-health"));
+    expect(isExpanded("phone-legend")).toBe(false);
+    expect(byId("legend").classList.contains("is-collapsed")).toBe(true);
+    expect(byId("health-panel").classList.contains("is-collapsed")).toBe(false);
+    click(byId("phone-veil"));
+    expect(isExpanded("phone-health")).toBe(false);
+    click(byId("phone-legend"));
+    press(document.body, "Escape");
+    expect(isExpanded("phone-legend")).toBe(false);
+    expect(document.body.classList.contains("has-sheet")).toBe(false);
+  });
+
+  it("la recherche empile les tables trouvées ; la fermer rend la dernière table", () => {
+    click(byId("phone-search"));
+    search("titre");
+    expect(cards()).toHaveLength(4);
+    expect(new Set(cards().map((card) => card.style.left)).size).toBe(1);
+    click(byId("phone-search"));
+    expect(byId("search").value).toBe("");
+    expect(byId("focus-name").textContent).toBe("Livres");
+    expect(cardIds()).toEqual(["Adherents", "Exemplaires", "Livres"]);
+  });
+
+  it("sans résultat, ou champ vidé : la table reste affichée et le champ reste ouvert", () => {
+    const pile = ["Adherents", "Exemplaires", "Livres"];
+    click(byId("phone-search"));
+    search("zzz");
+    expect(cardIds()).toEqual(pile);
+    expect(byId("search-empty").hidden).toBe(false);
+    search("titre");
+    expect(byId("search-empty").hidden).toBe(true);
+    expect(cards()).toHaveLength(4);
+    search("");
+    expect(cardIds()).toEqual(pile);
+    expect(isExpanded("phone-search")).toBe(true);
+  });
+
+  it("chercher depuis « Tout voir » l'éteint ; fermer la recherche y revient", () => {
+    click(byId("phone-all"));
+    click(byId("phone-search"));
+    expect(cards()).toHaveLength(ALL_TABLES);
+    search("titre");
+    expect(byId("phone-all").getAttribute("aria-pressed")).toBe("false");
+    press(document.body, "Escape");
+    expect(isExpanded("phone-search")).toBe(false);
+    expect(cards()).toHaveLength(ALL_TABLES);
+    expect(byId("phone-all").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("tourner le téléphone garde la table et ses tables dépliées", () => {
+    click(cardOf("Exemplaires").querySelector(".summary-row"));
+    const rows = cardOf("Exemplaires").querySelectorAll(".field-row").length;
+    const left = cardOf("Livres").style.left;
+    resizeScreen({ width: 720 });
+    expect(cardIds()).toEqual(["Adherents", "Exemplaires", "Livres"]);
+    expect(cardOf("Exemplaires").querySelectorAll(".field-row")).toHaveLength(rows);
+    expect(cardOf("Livres").style.left).not.toBe(left);
+    click(cardOf("Exemplaires").querySelector(".collapse-btn"));
+    expect(cardOf("Exemplaires").querySelector(".summary-row")).not.toBeNull();
+  });
+
+  it("une ligne de « Santé » ouvre sa table et ferme le volet", () => {
+    click(byId("phone-health"));
+    expect(byId("canvas-wrap").hasAttribute("inert")).toBe(true);
+    const chip = document.querySelector("#health-body .health-item-chip");
+    click(chip);
+    expect(byId("focus-name").textContent).toBe(chip.querySelector(".chip-table").textContent);
+    expect(isExpanded("phone-health")).toBe(false);
+    expect(byId("canvas-wrap").hasAttribute("inert")).toBe(false);
+  });
+
+  it("la croix ferme la liste des tables", () => {
+    click(byId("phone-tables"));
+    click(byId("sidebar-close"));
+    expect(isExpanded("phone-tables")).toBe(false);
+  });
+
+  it("après avoir choisi un résultat, rouvrir la recherche rend les résultats", () => {
+    click(byId("phone-search"));
+    search("titre");
+    clickTitle("Rayon_Histoire");
+    expect(isExpanded("phone-search")).toBe(false);
+    click(byId("phone-search"));
+    expect(byId("search").value).toBe("titre");
+    expect(cards()).toHaveLength(4);
+  });
+
+  it("« Tout voir » montre toutes les tables et liaisons, une table choisie revient à la pile", () => {
+    click(byId("phone-all"));
+    expect(cards()).toHaveLength(ALL_TABLES);
+    expect(visibleWires()).toHaveLength(7);
+    expect(byId("phone-all").getAttribute("aria-pressed")).toBe("true");
+    clickTitle("Abonnements");
+    expect(cardIds()).toEqual(["Abonnements", "Adherents"]);
+    expect(byId("phone-all").getAttribute("aria-pressed")).toBe("false");
+  });
+});
+
+describe("sur téléphone, dans un document Grist", () => {
+  it("s'ouvre sur la table qui a le plus de liaisons", async () => {
+    const links = [["Emprunts", "Livres"], ["Emprunts", "Adherents"]];
+    await startInGrist(["Livres", "Adherents", "Emprunts"], { viewport: PHONE, links });
+    expect(byId("focus-name").textContent).toBe("Emprunts");
+    expect(cardIds()).toEqual(["Adherents", "Emprunts", "Livres"]);
+  });
+
+  it("s'ouvre aussi sans aucune liaison, et dans un document sans table", async () => {
+    await startInGrist(["Livres", "Adherents"], { viewport: PHONE });
+    expect(cardIds()).toEqual(["Adherents"]);
+    await startInGrist([], { viewport: PHONE });
+    expect(cards()).toHaveLength(0);
+    expect(isShown("empty-state")).toBe(true);
+  });
+});
+
+describe("écran qui change", () => {
+  it("zone de taille 0 au démarrage, puis téléphone : la pile remplit la largeur", async () => {
+    await startDemo(PHONE);
+    const expected = view();
+    await startDemo({ ...PHONE, width: 0, height: 0 });
+    resizeScreen(PHONE);
+    expect(view()).toEqual(expected);
+  });
+
+  it("zone de taille 0 au démarrage, puis ordinateur : toutes les tables", async () => {
+    await startDemo({ ...PHONE, width: 0, height: 0 });
+    resizeScreen({ width: 1100, height: 700, isPhone: false });
+    expect(cards()).toHaveLength(ALL_TABLES);
+    expect(document.body.classList.contains("is-phone")).toBe(false);
+  });
+
+  it("devenu étroit pendant le mode édition : l'affichage de téléphone vient en le quittant", async () => {
+    await startDemo();
+    click(byId("edit-mode-toggle"));
+    resizeScreen(PHONE);
+    expect(document.body.classList.contains("is-phone")).toBe(false);
+    click(byId("edit-mode-toggle"));
+    expect(document.body.classList.contains("is-phone")).toBe(true);
+    expect(byId("focus-name").textContent).toBe("Livres");
+  });
+});
+
+describe("sur ordinateur", () => {
+  it("rien de la version téléphone n'est actif", async () => {
+    await startDemo();
+    expect(document.body.classList.contains("is-phone")).toBe(false);
+    expect(cards()).toHaveLength(ALL_TABLES);
+    expect(isShown("focus-banner")).toBe(false);
   });
 });

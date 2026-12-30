@@ -1,5 +1,6 @@
 import { CARD_W } from "../constants.js";
 import { FOCUS_MARGIN, cardHeight } from "../layout.js";
+import { STACK_MARGIN, stackZoom } from "../phoneLayout.js";
 import { SCROLL_ZOOM_RATIO, ZOOM_STEP, clampZoom, computeFitZoom, tablesBounds, wheelZoomFactor } from "../zoom.js";
 
 // Hors focus et hors recherche : place libre (px) à droite et en bas des tables.
@@ -60,6 +61,13 @@ export function setupViewport(app) {
     centerOn(bounds);
   }
 
+  // Téléphone : les tables empilées, à la largeur de l'écran, depuis le haut.
+  function frameStack() {
+    setExactZoom(stackZoom(viewportSize().width));
+    dom.canvasWrap.scrollLeft = 0;
+    dom.canvasWrap.scrollTop = 0;
+  }
+
   // Zoom et défilement actuels, à rendre plus tard avec restoreView.
   function rememberView() {
     return { zoom: state.zoom, scrollLeft: dom.canvasWrap.scrollLeft, scrollTop: dom.canvasWrap.scrollTop };
@@ -78,7 +86,9 @@ export function setupViewport(app) {
   function updateCanvasSize(tablesShown) {
     if (!tablesShown.length) return;
     const bounds = tablesBounds(tablesShown, app.currentPositions(), CARD_W, cardHeight);
-    const margin = state.focusPositions || state.searchView ? FOCUS_MARGIN : CANVAS_MARGIN;
+    const isArranged = state.focusPositions || state.searchView;
+    let margin = isArranged ? FOCUS_MARGIN : CANVAS_MARGIN;
+    if (isArranged && app.isPhone()) margin = STACK_MARGIN; // pile à la largeur de l'écran
     dom.canvasContent.style.width = `${bounds.maxX + margin}px`;
     dom.canvasContent.style.height = `${bounds.maxY + margin}px`;
   }
@@ -89,16 +99,17 @@ export function setupViewport(app) {
   // temps que Grist termine de dimensionner le widget. Sans cette garde, le
   // calcul se fait sur une taille nulle et les tables restent collées en
   // haut à gauche au lieu d'être centrées.
-  function fitWhenReady() {
+  // showFirstView : ce qui place la vue au départ (sur téléphone, voir phone.js).
+  function fitWhenReady(showFirstView = fitToView) {
     const hasSize = () => dom.canvasWrap.clientWidth > 0 && dom.canvasWrap.clientHeight > 0;
     if (hasSize()) {
-      fitToView();
+      showFirstView();
       return;
     }
     const observer = new ResizeObserver(() => {
       if (!hasSize()) return;
       observer.disconnect();
-      fitToView();
+      showFirstView();
     });
     observer.observe(dom.canvasWrap);
   }
@@ -127,6 +138,7 @@ export function setupViewport(app) {
     viewportSize,
     centerOn,
     fitToView,
+    frameStack,
     rememberView,
     restoreView,
     updateCanvasSize,

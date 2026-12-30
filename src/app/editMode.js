@@ -57,7 +57,9 @@ export function setupEditMode(app) {
     dom.editModeToggle.setAttribute("aria-pressed", String(on));
     dom.editModeBanner.classList.toggle("is-visible", on);
     app.renderAll();
-    if (!on) app.showSearchResults(); // un mot est peut-être encore cherché
+    if (on) return;
+    app.showSearchResults(); // un mot est peut-être encore cherché
+    app.refreshScreen(); // l'écran a pu devenir celui d'un téléphone entre-temps
   }
 
   // Petit formulaire éphémère pour nommer une nouvelle table brouillon —

@@ -49,7 +49,8 @@ Il s'adresse à toute personne qui utilise Grist, même sans savoir coder.
 | 📄 | **Export PDF** | Téléchargez le focus en cours ou le modèle entier. |
 | 🩺 | **Santé du modèle** | Un panneau signale les points à vérifier, par exemple une référence vers une table supprimée ou une colonne vide. |
 | 🖊️ | **Mode édition** | Préparez des tables, des champs et des liaisons, puis validez pour les créer dans Grist. |
-| 🌗 | **Thèmes clair et sombre** | Le widget suit le réglage de votre ordinateur ou de votre navigateur. |
+| 🌗 | **Thèmes clair et sombre** | Le widget suit le réglage de votre appareil ou de votre navigateur. |
+| 📱 | **Version téléphone** | Les tables liées s'empilent sous la table choisie, et les actions passent en bas de l'écran. |
 
 ### 🎯 Mode focus
 
@@ -93,8 +94,8 @@ Vous n'avez pas besoin de compte Grist. La démonstration montre une bibliothèq
 
 ## 🚧 Limites connues
 
-- Le widget est pensé pour un écran d'ordinateur.
-- Les cartes et la barre latérale ne sont pas encore accessibles au clavier.
+- Le mode édition n'est pas disponible sur téléphone : il est prévu pour un ordinateur.
+- Au clavier, on choisit une table dans la liste, mais les cartes ne sont pas encore accessibles.
 - Si vous modifiez la structure ailleurs dans Grist, rechargez le widget pour voir le changement.
 - Le widget ne fonctionne pas en cadre intégré (iframe) dans une page web autre que Grist. Utilisez plutôt un lien.
 
@@ -117,7 +118,7 @@ src/
   main.js      point d'entrée : détection de Grist, chargement, démarrage
   app.js       démarre le widget et relie les parties de src/app/
   app/         une partie par fichier : affichage, zoom, focus, recherche,
-               déplacement, mode édition, validation dans Grist, PDF
+               déplacement, mode édition, validation dans Grist, PDF, téléphone
   data/        lecture et écriture dans Grist, données de démonstration
   render/      dessin à l'écran (cartes, liaisons, panneaux, fenêtres) et du PDF
   *.js         calculs sans écran : liaisons, rangement, zoom, recherche…
@@ -150,4 +151,4 @@ Conçu et piloté par **Hanta** ([@hantaranui](https://github.com/hantaranui)). 
 
 Le PDF est fabriqué avec [jsPDF](https://github.com/parallax/jsPDF).
 
-Licence **MIT**.
+Licence [MIT](LICENSE).

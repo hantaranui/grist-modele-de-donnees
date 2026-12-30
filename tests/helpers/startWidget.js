@@ -8,7 +8,11 @@ import { vi } from "vitest";
 const VIEWPORT = { width: 1100, height: 700 };
 const html = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
 
+let screenListeners = [];
+let currentViewport = null;
+
 function fakeBrowserFeatures(viewport) {
+  currentViewport = viewport;
   const sizeOf = (key) => ({
     configurable: true,
     get() {
@@ -19,8 +23,29 @@ function fakeBrowserFeatures(viewport) {
   Object.defineProperty(HTMLElement.prototype, "clientHeight", sizeOf("height"));
   Element.prototype.scrollIntoView = vi.fn();
   Element.prototype.setPointerCapture = vi.fn();
-  window.matchMedia = () => ({ matches: true });
+  // viewport.isPhone : l'écran est un téléphone. Les autres questions (animations réduites) : oui.
+  screenListeners = [];
+  window.matchMedia = (query) => ({
+    get matches() {
+      return query.includes("pointer: coarse") ? Boolean(viewport.isPhone) : true;
+    },
+    addEventListener: (_, listener) => screenListeners.push(listener)
+  });
+  // Prévient quand la zone du schéma reçoit enfin une taille (voir resizeScreen).
+  globalThis.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; }
+    observe() { screenListeners.push(this.callback); }
+    disconnect() { screenListeners = screenListeners.filter((listener) => listener !== this.callback); }
+  };
   globalThis.CSS = { escape: (text) => String(text).replace(/["\\]/g, "\\$&") };
+}
+
+// Change la taille ou le type d'écran, puis prévient le widget comme un navigateur.
+export function resizeScreen(changes) {
+  Object.assign(currentViewport, changes);
+  if (changes.width) window.innerWidth = changes.width;
+  window.dispatchEvent(new Event("resize"));
+  [...screenListeners].forEach((listener) => listener());
 }
 
 export const byId = (id) => document.getElementById(id);
@@ -120,11 +145,17 @@ export async function startDemo(viewport) {
 
 // Dans un faux document Grist. `tableNames` : une table = une colonne « Nom ».
 // Renvoie les actions reçues et de quoi provoquer une panne.
-export async function startInGrist(tableNames = ["Livres"]) {
+export async function startInGrist(tableNames = ["Livres"], { viewport, links = [] } = {}) {
   const tables = tableNames.map((tableId, i) => ({ id: i + 1, tableId, summarySourceTable: 0 }));
   const columns = tables.map((t) => ({
     id: t.id, parentId: t.id, parentPos: 1, colId: "Nom", label: "Nom", type: "Text", isFormula: false, formula: ""
   }));
+  // links : [["Exemplaires", "Livres"], …] ajoute une Référence de l'une vers l'autre.
+  links.forEach(([from, to]) => {
+    const parentId = tableNames.indexOf(from) + 1;
+    const id = columns.length + 1;
+    columns.push({ id, parentId, parentPos: id, colId: to, label: to, type: `Ref:${to}`, isFormula: false, formula: "" });
+  });
   const grist = { actions: [], failReads: false, tables, columns };
   const toColumns = (rows) => {
     const result = { id: [] };
@@ -160,6 +191,6 @@ export async function startInGrist(tableNames = ["Livres"]) {
   vi.doMock("../../src/data/resolveSource.js", () => ({ isInIframe: () => true, withTimeout: (promise) => promise }));
   vi.doMock("../../src/data/gristOrigin.js", () => ({ detectParentOrigin: () => "https://grist-un.example.com" }));
   vi.doMock("../../src/data/loadGristPluginApi.js", () => ({ loadGristPluginApi: async () => {} }));
-  await boot();
+  await boot(viewport);
   return grist;
 }

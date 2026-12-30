@@ -697,6 +697,12 @@ select:focus-visible {
   padding: 0 5px 4px;
 }
 .sidebar-row {
+  /* Vrai bouton : on neutralise l'apparence par défaut, texte ET fond ensemble. */
+  width: 100%;
+  font: inherit;
+  text-align: left;
+  background: transparent;
+  color: var(--text);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -707,6 +713,7 @@ select:focus-visible {
   border: 1px solid transparent;
 }
 .sidebar-row:hover { background: var(--surface-alt); }
+.sidebar-row:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
 .sidebar-row.is-focused {
   background: var(--focus-accent-soft);
   border-color: var(--focus-line);
@@ -1549,6 +1556,211 @@ select:focus-visible {
   .toast { bottom: 124px; width: calc(100% - 32px); }
   .confirm-box { margin: 16px; }
 }
+
+/* ---------- Téléphone ---------- */
+/* Éléments visibles sur téléphone seulement. La classe is-phone est posée sur la
+   page par src/app/phone.js, seul endroit qui décide si l'écran est un téléphone. */
+.sidebar-pane { display: contents; } /* sur ordinateur, la barre latérale ne change pas */
+.sheet-head,
+.phone-search,
+.phone-bar,
+.phone-veil,
+.search-empty,
+.legend-head .sheet-x,
+.health-head .sheet-x,
+.demo-short { display: none; }
+
+/* 100dvh : hauteur vraiment visible, sans la barre d'adresse du navigateur. */
+.is-phone .app { height: 100dvh; }
+.is-phone .topbar {
+  gap: 0 9px;
+  padding: 0 6px 0 14px;
+}
+.is-phone .brand { height: 54px; }
+.is-phone .stat-chips,
+.is-phone .topbar-right,
+.is-phone .demo-long { display: none; }
+.is-phone .demo-short { display: inline; }
+.is-phone .demo-banner { padding: 3px 12px; }
+
+.is-phone .phone-search {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-left: auto;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text);
+}
+.phone-search svg { width: 23px; height: 23px; }
+.is-phone .phone-search[aria-expanded="true"] { background: var(--accent-soft); }
+/* Champ de recherche : caché, puis sur sa propre ligne. 16 px au moins : en
+   dessous, l'iPhone agrandit la page quand on touche le champ. */
+.is-phone .search-wrap { display: none; }
+.is-phone.is-searching .search-wrap {
+  display: block;
+  order: 9;
+  flex: 1 1 100%;
+  max-width: none;
+  margin: 0 8px 10px 0;
+}
+.is-phone .search-wrap input { height: 44px; font-size: 16px; }
+.is-phone .search-wrap svg { top: 22px; }
+.is-phone .search-empty:not([hidden]) {
+  display: block;
+  margin: 6px 12px 0;
+  color: var(--text-muted);
+  font-size: 15px;
+}
+
+/* Schéma : le badge « Focus » reste lu par les lecteurs d'écran, sans cacher le
+   titre de la table (déjà en jaune). Le zoom ne sert que pour « Tout voir ». */
+.is-phone .focus-banner {
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.is-phone .focus-banner button { display: none; }
+.is-phone:not(:has(#phone-all[aria-pressed="true"])) .zoom-controls { display: none; }
+.is-phone .zoom-controls { right: 12px; bottom: 12px; }
+.is-phone .zoom-controls button { height: 44px; min-width: 44px; }
+.is-phone .fref-target { max-width: 100px; }
+
+/* Message d'accueil, plus haut que l'écran : il défile. */
+.is-phone .empty-state { padding: 16px; overflow-y: auto; }
+.is-phone .empty-state-card { margin: auto; padding: 20px; }
+
+/* Barre du bas. */
+.is-phone .phone-bar {
+  display: flex;
+  flex: none;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+.phone-bar button {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 58px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+}
+.phone-bar svg { width: 23px; height: 23px; }
+.phone-bar button[aria-expanded="true"],
+.phone-bar button[aria-pressed="true"] {
+  color: var(--text);
+  font-weight: 800;
+  box-shadow: inset 0 3px 0 var(--focus-line);
+}
+.phone-bar button:disabled { opacity: 0.45; }
+.phone-bar button:focus-visible,
+.phone-search:focus-visible,
+.sheet-head button:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
+
+/* Volets : liste des tables, Légende et Santé s'ouvrent depuis le bas. */
+.is-phone .body { position: relative; }
+.is-phone .sidebar-pane { display: none; }
+.is-phone .sidebar-pane.is-open,
+.is-phone .legend,
+.is-phone .health-panel {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  width: auto;
+  max-height: 85%;
+  overflow: hidden;
+  background: var(--surface);
+  border: none;
+  border-radius: 18px 18px 0 0;
+  box-shadow: 0 -8px 24px var(--shadow-strong);
+}
+.is-phone .legend.is-collapsed,
+.is-phone .health-panel.is-collapsed { display: none; }
+.is-phone.has-sheet .phone-veil {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  background: var(--overlay);
+  cursor: pointer; /* sans cela, l'iPhone peut ignorer le toucher */
+}
+.is-phone .sheet-head,
+.is-phone .legend-head,
+.is-phone .health-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 52px;
+  padding: 4px 6px 0 18px;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text);
+}
+/* Une croix à la place de la flèche, comme pour la liste des tables. */
+.is-phone .legend-head,
+.is-phone .health-head { padding-right: 16px; }
+.is-phone .legend-head svg,
+.is-phone .health-head svg { display: none; }
+.is-phone .legend-head .sheet-x,
+.is-phone .health-head .sheet-x { display: block; width: 23px; height: 23px; color: var(--text); }
+.sheet-head button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+}
+.sheet-head svg { width: 23px; height: 23px; }
+.is-phone .sidebar {
+  width: auto;
+  flex: 0 1 auto;
+  min-height: 0;
+  border: none;
+  padding: 0 10px 14px;
+  columns: 2 150px;
+  column-gap: 8px;
+}
+.is-phone .sidebar-group { break-inside: avoid; margin: 0 0 8px; }
+.is-phone .sidebar-group-label { font-size: 14px; padding: 0 8px 2px; }
+.is-phone .sidebar-row { min-height: 44px; padding: 4px 8px; }
+.is-phone .sidebar-row .name { font-size: 16px; }
+.is-phone .sidebar-row .count { font-size: 13px; }
+.is-phone .legend-body,
+.is-phone .health-body { padding: 4px 18px 20px; overflow-y: auto; }
+.is-phone .legend-item,
+.is-phone .health-label { font-size: 15px; }
+.is-phone .health-item-list { max-height: none; }
+.is-phone .health-item-chip { min-height: 44px; justify-content: center; padding: 4px 10px; }
+.is-phone .health-item-chip .chip-field { font-size: 15px; }
+.is-phone .health-item-chip .chip-table { font-size: 14px; }
+.is-phone .toast { bottom: 72px; width: calc(100% - 32px); }
 
 /* ---------- Mouvement réduit ---------- */
 /* Pour une personne qui a demandé moins d'animations dans son ordinateur.

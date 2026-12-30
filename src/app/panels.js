@@ -37,12 +37,14 @@ export function setupPanels(app) {
   // - Sous le message d'accueil : tout ce qu'il recouvre, et la barre latérale.
   // - Pendant l'écriture dans Grist : ce qui permet de changer le brouillon, sinon
   //   un ajout fait à ce moment serait perdu.
+  // - Sur téléphone, derrière un volet ouvert : le schéma.
   function updateInertAreas() {
     const isCovered = dom.emptyState.classList.contains("is-visible");
-    [dom.sidebar, dom.legend, dom.healthPanel, dom.zoomControls].forEach((el) => {
+    [dom.sidebar, dom.legend, dom.healthPanel, dom.zoomControls, dom.phoneBar].forEach((el) => {
       el.toggleAttribute("inert", isCovered);
     });
-    dom.canvasWrap.toggleAttribute("inert", isCovered || state.isSubmitting);
+    const isUnderSheet = document.body.classList.contains("has-sheet"); // téléphone
+    dom.canvasWrap.toggleAttribute("inert", isCovered || state.isSubmitting || isUnderSheet);
     dom.editModeBanner.toggleAttribute("inert", state.isSubmitting);
   }
 
@@ -67,6 +69,11 @@ export function setupPanels(app) {
   // - Échap referme le panneau si le focus est dedans, et rend le focus au bouton.
   function bindPanelToggle(panelEl, buttonEl) {
     buttonEl.addEventListener("click", () => {
+      // Sur téléphone, le panneau est un volet : le toucher le ferme (voir phone.js).
+      if (app.isPhone()) {
+        app.closeSheet();
+        return;
+      }
       const isCollapsed = panelEl.classList.toggle("is-collapsed");
       buttonEl.setAttribute("aria-expanded", String(!isCollapsed));
     });

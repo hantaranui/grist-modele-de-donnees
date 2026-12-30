@@ -1,11 +1,12 @@
-import { fieldAnchor, tableAnchor, connectorPath } from "../geometry.js";
+import { fieldAnchor, tableAnchor, connectorPath, lanePath } from "../geometry.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 // Calcul commun (écran et PDF) : pour chaque liaison, le tracé SVG « d »
 // (fil + marques de cardinalité). Renvoie [{ conn, d }]. Aucun écran touché.
 // routes (facultatif, mode focus) : Map clé de liaison -> { fromSide, toSide, midRatio, targetOffset? }
-// (voir focusWireRoutes). Une liaison sans route (ou hors focus) garde le
+// (voir focusWireRoutes) ou, sur téléphone, { fromSide, toSide, targetOffset, laneX }
+// (voir stackWireRoutes dans phoneLayout.js). Une liaison sans route (ou hors focus) garde le
 // tracé habituel : départ à droite, arrivée à gauche, voie au milieu.
 export function computeWirePaths(connections, positions, routes = null) {
   return connections.map((c) => {
@@ -20,6 +21,8 @@ export function computeWirePaths(connections, positions, routes = null) {
           route && route.targetOffset !== undefined ? route.targetOffset : c.targetOffset,
           route ? route.toSide : "left"
         );
+    // Téléphone : la liaison passe par une voie à gauche des cartes.
+    if (route && route.laneX !== undefined) return { conn: c, d: lanePath(a, b, c.kind, route.laneX) };
     return { conn: c, d: connectorPath(a, b, c.kind, route ? route.midRatio : 0.5) };
   });
 }

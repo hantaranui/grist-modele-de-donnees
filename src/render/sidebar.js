@@ -12,15 +12,22 @@ export function groupTables(tables) {
 }
 
 export function renderSidebar(sidebarEl, tables, focusedId, onSelect, orphanIds = new Set()) {
+  // La liste est refaite à chaque affichage : on note la ligne qui a le focus
+  // clavier, pour le lui rendre à la fin.
+  const keyboardRow = sidebarEl.contains(document.activeElement) ? document.activeElement.dataset.table : null;
   sidebarEl.innerHTML = "";
   groupTables(tables).forEach((groupTables_, groupName) => {
     const wrap = document.createElement("div");
     wrap.className = "sidebar-group";
     wrap.innerHTML = `<div class="sidebar-group-label">${escapeHtml(groupName)}</div>`;
     groupTables_.forEach((t) => {
-      const row = document.createElement("div");
+      const row = document.createElement("button");
+      row.type = "button";
       row.className = "sidebar-row";
-      if (t.id === focusedId) row.classList.add("is-focused");
+      if (t.id === focusedId) {
+        row.classList.add("is-focused");
+        row.setAttribute("aria-current", "true");
+      }
       row.dataset.table = t.id;
       const orphanMark = orphanIds.has(t.id)
         ? '<span class="orphan-dot" title="Aucune liaison entrante ni sortante">●</span>'
@@ -31,6 +38,11 @@ export function renderSidebar(sidebarEl, tables, focusedId, onSelect, orphanIds 
     });
     sidebarEl.appendChild(wrap);
   });
+  if (keyboardRow) {
+    [...sidebarEl.querySelectorAll(".sidebar-row")]
+      .find((row) => row.dataset.table === keyboardRow)
+      ?.focus({ preventScroll: true });
+  }
 }
 
 // Estompe une table dans la sidebar seulement si ni elle ni aucun de ses

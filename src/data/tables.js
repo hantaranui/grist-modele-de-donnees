@@ -145,6 +145,9 @@ export const TABLES = [
   }
 ];
 
+// Démonstration sur téléphone : table choisie à l'ouverture.
+export const DEMO_START_TABLE = "Livres";
+
 export function tableById(tables, id) {
   return tables.find((t) => t.id === id);
 }
