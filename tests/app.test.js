@@ -455,3 +455,117 @@ describe("bouton « Télécharger »", () => {
     expect(request.fullTables.map((t) => t.id).sort()).toEqual(["Adherents", "Exemplaires", "Livres"]);
   });
 });
+
+describe("sur téléphone", () => {
+  const PHONE = { width: 390, height: 530, isPhone: true };
+  const topOf = (id) => parseFloat(cardOf(id).style.top);
+  const isExpanded = (id) => byId(id).getAttribute("aria-expanded") === "true";
+  const tapInList = (id) => click(document.querySelector(`.sidebar-row[data-table="${id}"]`));
+
+  beforeEach(() => startDemo(PHONE));
+
+  it("s'ouvre sur « Livres », avec ses tables liées empilées dessous", () => {
+    expect(document.body.classList.contains("is-phone")).toBe(true);
+    expect(byId("focus-name").textContent).toBe("Livres");
+    expect(cardIds()).toEqual(["Adherents", "Exemplaires", "Livres"]);
+    expect(topOf("Livres")).toBeLessThan(topOf("Exemplaires"));
+    expect(topOf("Exemplaires")).toBeLessThan(topOf("Adherents"));
+    expect(new Set(cards().map((card) => card.style.left)).size).toBe(1);
+    expect(visibleWires()).toHaveLength(2);
+  });
+
+  it("choisir une table dans la liste l'affiche et ferme la liste", () => {
+    click(byId("phone-tables"));
+    expect(isExpanded("phone-tables")).toBe(true);
+    tapInList("Abonnements");
+    expect(byId("focus-name").textContent).toBe("Abonnements");
+    expect(isExpanded("phone-tables")).toBe(false);
+  });
+
+  it("toucher le fond, ou la table déjà choisie, ne quitte pas la table", () => {
+    dragWithPointer(byId("canvas-wrap"), 0, 0);
+    clickTitle("Livres");
+    expect(cardIds()).toEqual(["Adherents", "Exemplaires", "Livres"]);
+  });
+
+  it.each(["legend", "health"])("toucher le titre du volet « %s » le ferme", (name) => {
+    click(byId(`phone-${name}`));
+    click(byId(`${name}-toggle`));
+    expect(byId(name === "legend" ? "legend" : "health-panel").classList.contains("is-collapsed")).toBe(true);
+    expect(isExpanded(`phone-${name}`)).toBe(false);
+    expect(document.body.classList.contains("has-sheet")).toBe(false);
+  });
+
+  it("un seul volet à la fois ; le fond sombre et Échap les ferment", () => {
+    click(byId("phone-legend"));
+    click(byId("phone-health"));
+    expect(isExpanded("phone-legend")).toBe(false);
+    expect(byId("legend").classList.contains("is-collapsed")).toBe(true);
+    expect(byId("health-panel").classList.contains("is-collapsed")).toBe(false);
+    click(byId("phone-veil"));
+    expect(isExpanded("phone-health")).toBe(false);
+    click(byId("phone-legend"));
+    press(document.body, "Escape");
+    expect(isExpanded("phone-legend")).toBe(false);
+    expect(document.body.classList.contains("has-sheet")).toBe(false);
+  });
+
+  it("la recherche empile les tables trouvées ; la fermer rend la dernière table", () => {
+    click(byId("phone-search"));
+    search("titre");
+    expect(cards()).toHaveLength(4);
+    expect(new Set(cards().map((card) => card.style.left)).size).toBe(1);
+    click(byId("phone-search"));
+    expect(byId("search").value).toBe("");
+    expect(byId("focus-name").textContent).toBe("Livres");
+    expect(cardIds()).toEqual(["Adherents", "Exemplaires", "Livres"]);
+  });
+
+  it("après avoir choisi un résultat, rouvrir la recherche rend les résultats", () => {
+    click(byId("phone-search"));
+    search("titre");
+    clickTitle("Rayon_Histoire");
+    expect(isExpanded("phone-search")).toBe(false);
+    click(byId("phone-search"));
+    expect(byId("search").value).toBe("titre");
+    expect(cards()).toHaveLength(4);
+  });
+
+  it("« Tout voir » montre toutes les tables et liaisons, une table choisie revient à la pile", () => {
+    click(byId("phone-all"));
+    expect(cards()).toHaveLength(ALL_TABLES);
+    expect(visibleWires()).toHaveLength(7);
+    expect(byId("phone-all").getAttribute("aria-pressed")).toBe("true");
+    clickTitle("Abonnements");
+    expect(cardIds()).toEqual(["Abonnements", "Adherents"]);
+    expect(byId("phone-all").getAttribute("aria-pressed")).toBe("false");
+  });
+});
+
+describe("sur téléphone, dans un document Grist", () => {
+  const viewport = { width: 390, height: 530, isPhone: true };
+
+  it("s'ouvre sur la table qui a le plus de liaisons", async () => {
+    const links = [["Emprunts", "Livres"], ["Emprunts", "Adherents"]];
+    await startInGrist(["Livres", "Adherents", "Emprunts"], { viewport, links });
+    expect(byId("focus-name").textContent).toBe("Emprunts");
+    expect(cardIds()).toEqual(["Adherents", "Emprunts", "Livres"]);
+  });
+
+  it("s'ouvre aussi sans aucune liaison, et dans un document sans table", async () => {
+    await startInGrist(["Livres", "Adherents"], { viewport });
+    expect(cardIds()).toEqual(["Adherents"]);
+    await startInGrist([], { viewport });
+    expect(cards()).toHaveLength(0);
+    expect(isShown("empty-state")).toBe(true);
+  });
+});
+
+describe("sur ordinateur", () => {
+  it("rien de la version téléphone n'est actif", async () => {
+    await startDemo();
+    expect(document.body.classList.contains("is-phone")).toBe(false);
+    expect(cards()).toHaveLength(ALL_TABLES);
+    expect(isShown("focus-banner")).toBe(false);
+  });
+});

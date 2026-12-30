@@ -7,6 +7,7 @@ import { applySidebarSearch, renderSidebar } from "../render/sidebar.js";
 import { renderWires, updateWireVisibility } from "../render/wires.js";
 import { applyFocusStyles } from "../focus.js";
 import { focusWireRoutes } from "../geometry.js";
+import { stackWireRoutes } from "../phoneLayout.js";
 import { applySearchToCards } from "../search.js";
 
 // Affichage du schéma : décide quoi montrer, puis dessine les cartes, les
@@ -44,7 +45,8 @@ export function setupDisplay(app) {
 
   // Dessine les liaisons de la vue courante (avec côtés et voies en focus).
   function drawWires(view) {
-    const routes = state.focusPositions ? focusWireRoutes(view.connections, view.positions, state.focused) : null;
+    const computeRoutes = app.isPhone() ? stackWireRoutes : focusWireRoutes;
+    const routes = state.focusPositions ? computeRoutes(view.connections, view.positions, state.focused) : null;
     renderWires(dom.wires, view.connections, view.positions, routes);
     updateWireVisibility(dom.wires, view.connections, state);
     applyFocusStyles(dom.canvasContent, view.connections, state.focused);
@@ -74,6 +76,7 @@ export function setupDisplay(app) {
     state.showAll = showAll;
     dom.modeAllBtn.classList.toggle("active", showAll);
     dom.modeFocusBtn.classList.toggle("active", !showAll);
+    dom.phoneAllBtn.setAttribute("aria-pressed", String(showAll));
     // Annonce aux lecteurs d'écran lequel des deux modes est actif.
     dom.modeAllBtn.setAttribute("aria-pressed", String(showAll));
     dom.modeFocusBtn.setAttribute("aria-pressed", String(!showAll));

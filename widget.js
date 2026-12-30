@@ -172,6 +172,7 @@
       ]
     }
   ];
+  var DEMO_START_TABLE = "Livres";
   function tableById(tables, id) {
     return tables.find((t2) => t2.id === id);
   }
@@ -1015,6 +1016,19 @@
       cardinalityMarker(b2, dirX, targetKind)
     ].join(" ");
   }
+  function lanePath(a2, b2, kind, laneX, cornerRadius = 8) {
+    const dirY = Math.sign(b2.y - a2.y) || 1;
+    const r = Math.min(cornerRadius, Math.abs(b2.y - a2.y) / 2, Math.abs(a2.x - laneX));
+    return [
+      `M ${a2.x} ${a2.y}`,
+      `L ${laneX + r} ${a2.y}`,
+      `Q ${laneX} ${a2.y} ${laneX} ${a2.y + dirY * r}`,
+      `L ${laneX} ${b2.y - dirY * r}`,
+      `Q ${laneX} ${b2.y} ${laneX + r} ${b2.y}`,
+      `L ${b2.x} ${b2.y}`,
+      cardinalityMarker(b2, 1, kind === "reflist" ? "many" : "one")
+    ].join(" ");
+  }
   function endpointY(positions, c2, tableId, targetOffset) {
     if (c2.from === tableId) return fieldAnchor(positions, c2.from, c2.fieldIndex).y;
     if (c2.bidirectional) return fieldAnchor(positions, c2.to, c2.toFieldIndex).y;
@@ -1089,6 +1103,7 @@
         route && route.targetOffset !== void 0 ? route.targetOffset : c2.targetOffset,
         route ? route.toSide : "left"
       );
+      if (route && route.laneX !== void 0) return { conn: c2, d: lanePath(a2, b2, c2.kind, route.laneX) };
       return { conn: c2, d: connectorPath(a2, b2, c2.kind, route ? route.midRatio : 0.5) };
     });
   }
@@ -1193,6 +1208,61 @@
     });
   }
 
+  // src/phoneLayout.js
+  var GUTTER = 34;
+  var EDGE = 12;
+  var GAP_Y2 = 20;
+  var MAX_STACK_ZOOM = 1.4;
+  var STACK_W = GUTTER + CARD_W + EDGE;
+  var FIRST_LANE = 14;
+  var LAST_LANE = 30;
+  var LANE_GAP = 13;
+  function stackZoom(viewportWidth) {
+    if (!(viewportWidth > 0)) return 1;
+    return Math.min(MAX_STACK_ZOOM, Math.floor(viewportWidth / STACK_W * 1e3) / 1e3);
+  }
+  function stackLayout(tables, viewportWidth) {
+    const freeSpace = Math.max(0, viewportWidth / stackZoom(viewportWidth) - STACK_W);
+    const positions = {};
+    let y2 = EDGE;
+    tables.forEach((t2) => {
+      positions[t2.id] = { x: freeSpace / 2 + GUTTER, y: y2 };
+      y2 += cardHeight(t2) + GAP_Y2;
+    });
+    return positions;
+  }
+  var STACK_MARGIN = EDGE;
+  function stackOrder(linkedTables, connections, focusedId) {
+    const lowestField = /* @__PURE__ */ new Map();
+    connections.forEach((c2) => {
+      if (c2.from === c2.to) return;
+      let otherId, index;
+      if (c2.from === focusedId) [otherId, index] = [c2.to, c2.fieldIndex];
+      else if (c2.to === focusedId) [otherId, index] = [c2.from, c2.bidirectional ? c2.toFieldIndex : -1];
+      else return;
+      lowestField.set(otherId, Math.max(lowestField.get(otherId) ?? -1, index));
+    });
+    const rank2 = (t2) => lowestField.get(t2.id) ?? -1;
+    return [...linkedTables].sort((a2, b2) => rank2(b2) - rank2(a2));
+  }
+  function stackWireRoutes(connections, positions, focusedId) {
+    const routes = /* @__PURE__ */ new Map();
+    if (!positions[focusedId]) return routes;
+    const touching = connections.filter((c2) => c2.from === focusedId || c2.to === focusedId);
+    const toTitle = touching.filter((c2) => c2.to === focusedId && !c2.bidirectional && c2.from !== c2.to);
+    const fromFields = touching.filter((c2) => !toTitle.includes(c2));
+    const fieldOf = (c2) => c2.from === focusedId ? c2.fieldIndex : c2.toFieldIndex;
+    fromFields.sort((a2, b2) => fieldOf(b2) - fieldOf(a2));
+    const lanes = fromFields.map((c2) => [c2]);
+    if (toTitle.length > 0) lanes.push(toTitle);
+    const gap = lanes.length > 1 ? Math.min(LANE_GAP, (LAST_LANE - FIRST_LANE) / (lanes.length - 1)) : 0;
+    lanes.forEach((group, i3) => {
+      const laneX = positions[focusedId].x - FIRST_LANE - i3 * gap;
+      group.forEach((c2) => routes.set(c2.key, { fromSide: "left", toSide: "left", midRatio: 0.5, targetOffset: 0, laneX }));
+    });
+    return routes;
+  }
+
   // src/app/display.js
   function setupDisplay(app) {
     const { dom: dom2, state, tables, tooltip } = app;
@@ -1211,7 +1281,8 @@
       return state.focusPositions || state.searchView && state.searchView.positions || state.positions;
     }
     function drawWires(view) {
-      const routes = state.focusPositions ? focusWireRoutes(view.connections, view.positions, state.focused) : null;
+      const computeRoutes = app.isPhone() ? stackWireRoutes : focusWireRoutes;
+      const routes = state.focusPositions ? computeRoutes(view.connections, view.positions, state.focused) : null;
       renderWires(dom2.wires, view.connections, view.positions, routes);
       updateWireVisibility(dom2.wires, view.connections, state);
       applyFocusStyles(dom2.canvasContent, view.connections, state.focused);
@@ -1230,6 +1301,7 @@
       state.showAll = showAll;
       dom2.modeAllBtn.classList.toggle("active", showAll);
       dom2.modeFocusBtn.classList.toggle("active", !showAll);
+      dom2.phoneAllBtn.setAttribute("aria-pressed", String(showAll));
       dom2.modeAllBtn.setAttribute("aria-pressed", String(showAll));
       dom2.modeFocusBtn.setAttribute("aria-pressed", String(!showAll));
     }
@@ -15027,7 +15099,7 @@
   }
 
   // src/pdfFull.js
-  var LANE_GAP = 9;
+  var LANE_GAP2 = 9;
   var GUTTER_PAD = 22;
   var ARROW_ROOM = 16;
   var MIN_ROW_GAP = 44;
@@ -15138,9 +15210,9 @@
     });
     const vLanes = vertical.map(assignLanes);
     const hLanes = horizontal.map(assignLanes);
-    const gutterW = vLanes.map((l2) => l2.count ? 2 * GUTTER_PAD + ARROW_ROOM + (l2.count - 1) * LANE_GAP : EMPTY_GUTTER);
+    const gutterW = vLanes.map((l2) => l2.count ? 2 * GUTTER_PAD + ARROW_ROOM + (l2.count - 1) * LANE_GAP2 : EMPTY_GUTTER);
     const gutterH = hLanes.map(
-      (l2, i3) => Math.max(i3 === 0 || i3 === rows ? 0 : MIN_ROW_GAP, l2.count ? 2 * GUTTER_PAD + (l2.count - 1) * LANE_GAP : 0)
+      (l2, i3) => Math.max(i3 === 0 || i3 === rows ? 0 : MIN_ROW_GAP, l2.count ? 2 * GUTTER_PAD + (l2.count - 1) * LANE_GAP2 : 0)
     );
     const colX = [];
     const gutterX = [];
@@ -15173,7 +15245,7 @@
       const target = positions[to];
       const exitsRight = r.exit > r.s.col;
       const entersRight = r.entry > r.t.col;
-      const laneX = (g2) => gutterX[g2] + GUTTER_PAD + ARROW_ROOM / 2 + vLanes[g2].laneOf.get(to) * LANE_GAP;
+      const laneX = (g2) => gutterX[g2] + GUTTER_PAD + ARROW_ROOM / 2 + vLanes[g2].laneOf.get(to) * LANE_GAP2;
       const x0 = exitsRight ? source.x + CARD_W : source.x;
       const y0 = source.y + r.fieldY + (exitsRight ? -3 : 3);
       const x1 = entersRight ? target.x + CARD_W : target.x;
@@ -15182,7 +15254,7 @@
         const lx = laneX(r.exit);
         return { key, from, to, points: [[x0, y0], [lx, y0], [lx, y1], [x1, y1]] };
       }
-      const cy = gutterY[r.corridor] + GUTTER_PAD + hLanes[r.corridor].laneOf.get(to) * LANE_GAP;
+      const cy = gutterY[r.corridor] + GUTTER_PAD + hLanes[r.corridor].laneOf.get(to) * LANE_GAP2;
       const a2 = laneX(r.exit);
       const b2 = laneX(r.entry);
       return { key, from, to, points: [[x0, y0], [a2, y0], [a2, cy], [b2, cy], [b2, y1], [x1, y1]] };
@@ -15552,6 +15624,7 @@
       const canDownloadFull = !hasDraft && state.showAll && tables.length > 0;
       const canDownloadFocus = !hasDraft && !state.showAll && Boolean(state.focusPositions && state.focused);
       dom2.downloadPdf.disabled = !(canDownloadFull || canDownloadFocus);
+      dom2.phonePdfBtn.disabled = dom2.downloadPdf.disabled;
       if (canDownloadFull) dom2.downloadPdf.title = "T\xE9l\xE9charger le mod\xE8le entier en PDF";
       else if (canDownloadFocus) dom2.downloadPdf.title = "T\xE9l\xE9charger le focus en PDF";
       else if (hasDraft) dom2.downloadPdf.title = "Validez ou annulez d'abord le brouillon du mode \xE9dition";
@@ -15564,12 +15637,13 @@
       const view = app.currentView(display);
       const shownIds = new Set(view.tables.map((t2) => t2.id));
       const fullTables = display.displayTables.filter((t2) => shownIds.has(t2.id));
-      const routes = focusWireRoutes(view.connections, view.positions, state.focused);
+      const positions = app.focusPdfPositions(view);
+      const routes = focusWireRoutes(view.connections, positions, state.focused);
       return exportFocusPdf({
         shownTables: view.tables,
         fullTables,
         connections: view.connections,
-        positions: view.positions,
+        positions,
         routes,
         focusedId: state.focused,
         date: /* @__PURE__ */ new Date()
@@ -15585,6 +15659,7 @@
       }
     }
     dom2.downloadPdf.addEventListener("click", downloadPdf);
+    dom2.phonePdfBtn.addEventListener("click", downloadPdf);
     Object.assign(app, { updateDownloadButton });
   }
 
@@ -15841,9 +15916,23 @@
       const display = focusSource(rawDisplay);
       const focusedTable = tableById(display.displayTables, state.focused);
       const linked = focusLinkedTablesOrdered(display.displayTables, display.displayConnections, state.focused);
-      state.focusPositions = focusLayout(focusedTable, linked);
+      if (!app.isPhone()) {
+        state.focusPositions = focusLayout(focusedTable, linked);
+        return;
+      }
+      const ordered = stackOrder(linked, display.displayConnections, state.focused);
+      state.focusPositions = stackLayout([focusedTable, ...ordered], app.viewportSize().width);
+    }
+    function focusPdfPositions(view) {
+      if (!app.isPhone()) return view.positions;
+      const linked = focusLinkedTablesOrdered(view.tables, view.connections, state.focused);
+      return focusLayout(tableById(view.tables, state.focused), linked);
     }
     function frameFocusView(view) {
+      if (app.isPhone()) {
+        app.frameStack();
+        return;
+      }
       const bounds = tablesBounds(view.tables, view.positions, CARD_W, cardHeight);
       const viewport = app.viewportSize();
       app.setExactZoom(computeFocusZoom(bounds, viewport));
@@ -15877,11 +15966,12 @@
       if (state.focused === id && state.focusPositions) return;
       if (!state.focusMemory) state.focusMemory = app.rememberView();
       selectTable(id);
+      app.noteFocus(id);
       state.expandedIds.clear();
-      state.focusSummarized = false;
+      state.focusSummarized = app.isPhone();
       computeFocusPositions(display);
       const viewport = app.viewportSize();
-      if (viewport.width > 0 && viewport.height > 0) {
+      if (!app.isPhone() && viewport.width > 0 && viewport.height > 0) {
         const bounds = tablesBounds(app.currentView(display).tables, state.focusPositions, CARD_W, cardHeight);
         if (needsFocusSummary(bounds, viewport)) {
           state.focusSummarized = true;
@@ -15908,7 +15998,7 @@
     }
     function setFocus(id) {
       if (!id) {
-        leaveFocusToResults();
+        if (!(app.isPhone() && state.focusPositions)) leaveFocusToResults();
       } else if (state.editMode) {
         selectTable(id);
         app.refreshFocusStyles();
@@ -15975,6 +16065,7 @@
     Object.assign(app, {
       focusView,
       computeFocusPositions,
+      focusPdfPositions,
       clearFocusState,
       leaveFocus,
       leaveFocusToResults,
@@ -16364,7 +16455,7 @@
     }
     function updateInertAreas() {
       const isCovered = dom2.emptyState.classList.contains("is-visible");
-      [dom2.sidebar, dom2.legend, dom2.healthPanel, dom2.zoomControls].forEach((el) => {
+      [dom2.sidebar, dom2.legend, dom2.healthPanel, dom2.zoomControls, dom2.phoneBar].forEach((el) => {
         el.toggleAttribute("inert", isCovered);
       });
       dom2.canvasWrap.toggleAttribute("inert", isCovered || state.isSubmitting);
@@ -16387,6 +16478,10 @@
     }
     function bindPanelToggle(panelEl, buttonEl) {
       buttonEl.addEventListener("click", () => {
+        if (app.isPhone()) {
+          app.closeSheet();
+          return;
+        }
         const isCollapsed = panelEl.classList.toggle("is-collapsed");
         buttonEl.setAttribute("aria-expanded", String(!isCollapsed));
       });
@@ -16402,6 +16497,127 @@
     bindPanelToggle(dom2.healthPanel, dom2.healthToggle);
     updateStats();
     Object.assign(app, { updateStats, updateEmptyStateOverlay, updateInertAreas, updateStagingToolbar });
+  }
+
+  // src/app/phone.js
+  var PHONE_SCREEN = "(pointer: coarse) and (max-width: 640px), (pointer: coarse) and (max-height: 500px)";
+  function setupPhone(app) {
+    const { dom: dom2, state, tables } = app;
+    const phoneScreen = window.matchMedia(PHONE_SCREEN);
+    const isPhone = () => phoneScreen.matches && !state.editMode;
+    let lastTableId = null;
+    function startTableId() {
+      if (!app.isLiveGrist && tableById(tables, DEMO_START_TABLE)) return DEMO_START_TABLE;
+      const counts = linkCountsByTable(tables, buildConnections(tables));
+      const best = Math.max(...tables.map((t2) => counts.get(t2.id) ?? 0));
+      return tables.find((t2) => (counts.get(t2.id) ?? 0) === best)?.id;
+    }
+    function showStartTable() {
+      app.fitToView();
+      const id = tableById(tables, lastTableId) ? lastTableId : startTableId();
+      if (id) app.setFocus(id);
+    }
+    const sheets = [
+      { button: dom2.phoneTablesBtn, panel: dom2.sidebarPane, openClass: "is-open", first: dom2.sidebarClose },
+      { button: dom2.phoneLegendBtn, panel: dom2.legend, closedClass: "is-collapsed", first: dom2.legendToggle },
+      { button: dom2.phoneHealthBtn, panel: dom2.healthPanel, closedClass: "is-collapsed", first: dom2.healthToggle }
+    ];
+    const isOpen = ({ panel, openClass, closedClass }) => openClass ? panel.classList.contains(openClass) : !panel.classList.contains(closedClass);
+    function setSheetOpen(sheet, open2) {
+      if (sheet.openClass) {
+        sheet.panel.classList.toggle(sheet.openClass, open2);
+      } else {
+        sheet.panel.classList.toggle(sheet.closedClass, !open2);
+        sheet.first.setAttribute("aria-expanded", String(open2));
+      }
+      sheet.button.setAttribute("aria-expanded", String(open2));
+    }
+    function showSheet(sheetToOpen) {
+      sheets.forEach((sheet) => setSheetOpen(sheet, sheet === sheetToOpen));
+      document.body.classList.toggle("has-sheet", Boolean(sheetToOpen));
+      if (sheetToOpen) sheetToOpen.first.focus({ preventScroll: true });
+    }
+    function closeSheet() {
+      const opened = sheets.find((sheet) => sheet.button.getAttribute("aria-expanded") === "true");
+      showSheet(null);
+      if (opened) opened.button.focus({ preventScroll: true });
+    }
+    sheets.forEach((sheet) => {
+      sheet.button.addEventListener("click", () => isOpen(sheet) ? closeSheet() : showSheet(sheet));
+    });
+    [dom2.sidebarClose, dom2.phoneVeil].forEach((el) => el.addEventListener("click", closeSheet));
+    dom2.sidebar.addEventListener("click", (e) => {
+      if (isPhone() && e.target.closest(".sidebar-row")) closeSheet();
+    });
+    dom2.healthBody.addEventListener("click", (e) => {
+      if (isPhone() && e.target.closest(".health-item-chip")) closeSheet();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && isPhone()) closeSheet();
+    });
+    const isSearching = () => document.body.classList.contains("is-searching");
+    function showSearchField(visible) {
+      document.body.classList.toggle("is-searching", visible);
+      dom2.phoneSearchBtn.setAttribute("aria-expanded", String(visible));
+    }
+    dom2.phoneSearchBtn.addEventListener("click", () => {
+      showSheet(null);
+      if (isSearching()) {
+        closeSearch();
+        if (!state.focused) app.setFocus(lastTableId);
+        return;
+      }
+      showSearchField(true);
+      if (state.search.trim() !== "" && state.focusPositions) app.leaveFocusToResults();
+      dom2.search.focus();
+    });
+    function closeSearch() {
+      showSearchField(false);
+      app.clearSearch();
+    }
+    function noteFocus(id) {
+      lastTableId = id;
+      if (isPhone()) showSearchField(false);
+    }
+    dom2.phoneAllBtn.addEventListener("click", () => {
+      showSheet(null);
+      closeSearch();
+      dom2.modeAllBtn.click();
+      app.fitToView();
+    });
+    function applyScreen() {
+      document.body.classList.toggle("is-phone", isPhone());
+    }
+    function refreshLayout() {
+      const id = state.focused;
+      if (state.editMode) return;
+      if (state.focusPositions) {
+        app.leaveFocus();
+        app.fitToView();
+        app.setFocus(id);
+      } else if (state.searchView) {
+        app.showSearchResults();
+      } else if (isPhone() && !state.showAll) {
+        showStartTable();
+      } else {
+        app.fitToView();
+      }
+    }
+    phoneScreen.addEventListener("change", () => {
+      showSheet(null);
+      showSearchField(isPhone() && Boolean(state.searchView));
+      applyScreen();
+      refreshLayout();
+    });
+    let lastWidth = window.innerWidth;
+    window.addEventListener("resize", () => {
+      if (window.innerWidth === lastWidth) return;
+      lastWidth = window.innerWidth;
+      if (isPhone()) refreshLayout();
+    });
+    document.body.classList.remove("has-sheet", "is-searching");
+    applyScreen();
+    Object.assign(app, { isPhone, showStartTable, noteFocus, closeSheet });
   }
 
   // src/data/gristTypeMapping.js
@@ -16836,6 +17052,10 @@ ${summary}`,
       const ids = matchingTableIds(display.displayTables, query);
       if (ids.size === 0) return null;
       const pick = (list) => list.filter((t2) => ids.has(t2.id));
+      if (app.isPhone()) {
+        const found = pick(summarizeMatches(display.displayTables, query));
+        return { query, isSummarized: true, positions: stackLayout(found, app.viewportSize().width) };
+      }
       const full = pick(display.displayTables);
       const fullPositions = searchLayout(full);
       const fits = !needsFocusSummary(tablesBounds(full, fullPositions, CARD_W, cardHeight), app.viewportSize());
@@ -16852,7 +17072,8 @@ ${summary}`,
       if (!state.searchView) state.searchMemory = app.rememberView();
       state.searchView = searchView;
       app.renderAll();
-      app.fitToView();
+      if (app.isPhone()) app.frameStack();
+      else app.fitToView();
     }
     function closeSearchResults() {
       clearTimeout(searchTimer);
@@ -16927,6 +17148,11 @@ ${summary}`,
       setExactZoom(computeFitZoom(bounds, viewportSize()));
       centerOn(bounds);
     }
+    function frameStack() {
+      setExactZoom(stackZoom(viewportSize().width));
+      dom2.canvasWrap.scrollLeft = 0;
+      dom2.canvasWrap.scrollTop = 0;
+    }
     function rememberView() {
       return { zoom: state.zoom, scrollLeft: dom2.canvasWrap.scrollLeft, scrollTop: dom2.canvasWrap.scrollTop };
     }
@@ -16938,20 +17164,22 @@ ${summary}`,
     function updateCanvasSize(tablesShown) {
       if (!tablesShown.length) return;
       const bounds = tablesBounds(tablesShown, app.currentPositions(), CARD_W, cardHeight);
-      const margin = state.focusPositions || state.searchView ? FOCUS_MARGIN : CANVAS_MARGIN;
+      const isArranged = state.focusPositions || state.searchView;
+      let margin = isArranged ? FOCUS_MARGIN : CANVAS_MARGIN;
+      if (isArranged && app.isPhone()) margin = STACK_MARGIN;
       dom2.canvasContent.style.width = `${bounds.maxX + margin}px`;
       dom2.canvasContent.style.height = `${bounds.maxY + margin}px`;
     }
-    function fitWhenReady() {
+    function fitWhenReady(showFirstView = fitToView) {
       const hasSize = () => dom2.canvasWrap.clientWidth > 0 && dom2.canvasWrap.clientHeight > 0;
       if (hasSize()) {
-        fitToView();
+        showFirstView();
         return;
       }
       const observer = new ResizeObserver(() => {
         if (!hasSize()) return;
         observer.disconnect();
-        fitToView();
+        showFirstView();
       });
       observer.observe(dom2.canvasWrap);
     }
@@ -16975,6 +17203,7 @@ ${summary}`,
       viewportSize,
       centerOn,
       fitToView,
+      frameStack,
       rememberView,
       restoreView,
       updateCanvasSize,
@@ -16996,6 +17225,7 @@ ${summary}`,
       showToast: createToast(dom2.toast),
       tooltip: createTooltipController(dom2.tooltip, dom2.ttTable, dom2.ttName, dom2.ttType, dom2.ttExtra)
     };
+    setupPhone(app);
     setupViewport(app);
     setupDisplay(app);
     setupPanels(app);
@@ -17033,7 +17263,7 @@ ${summary}`,
       app.fitToView();
     });
     app.renderAll();
-    app.fitWhenReady();
+    app.fitWhenReady(app.isPhone() ? app.showStartTable : app.fitToView);
   }
 
   // src/data/resolveSource.js
@@ -17099,6 +17329,17 @@ ${summary}`,
     demoBanner: byId("demo-banner"),
     // bande visible seulement hors de Grist
     emptyState: byId("empty-state"),
+    phoneBar: byId("phone-bar"),
+    // barre du bas, sur téléphone seulement
+    phoneTablesBtn: byId("phone-tables"),
+    phoneAllBtn: byId("phone-all"),
+    phoneLegendBtn: byId("phone-legend"),
+    phoneHealthBtn: byId("phone-health"),
+    phonePdfBtn: byId("phone-pdf"),
+    phoneSearchBtn: byId("phone-search"),
+    phoneVeil: byId("phone-veil"),
+    sidebarPane: byId("sidebar-pane"),
+    sidebarClose: byId("sidebar-close"),
     zoomControls: byId("zoom-controls"),
     wires: byId("wires"),
     zoomIn: byId("zoom-in"),

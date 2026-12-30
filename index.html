@@ -40,6 +40,10 @@
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="9" cy="9" r="6"/><path d="m17 17-4-4"/></svg>
         <input id="search" type="text" name="modele-table-search" autocomplete="off" placeholder="Rechercher une table ou un champ…" aria-label="Rechercher une table ou un champ">
       </div>
+      <!-- Téléphone seulement : ouvre et ferme le champ de recherche -->
+      <button type="button" class="phone-search" id="phone-search" aria-expanded="false" aria-controls="search" aria-label="Rechercher">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+      </button>
       <div class="topbar-right">
         <button class="edit-mode-toggle" id="edit-mode-toggle" type="button" aria-pressed="false" title="Passer en mode édition pour créer des tables, colonnes et liaisons">
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 3.5 16.5 6.5 7 16H4v-3z"/></svg>
@@ -63,10 +67,19 @@
     </div>
 
     <!-- Bande de démonstration : cachée au départ, affichée par app.js seulement hors de Grist -->
-    <p class="demo-banner" id="demo-banner" hidden><strong>Démonstration</strong> avec une bibliothèque fictive. Rien n'est enregistré.</p>
+    <p class="demo-banner" id="demo-banner" hidden><strong>Démonstration</strong><span class="demo-long"> avec une bibliothèque fictive. Rien n'est enregistré.</span><span class="demo-short"> : rien n'est enregistré</span></p>
 
     <div class="body">
-      <div class="sidebar" id="sidebar"></div>
+      <!-- Sur téléphone, la liste des tables est un volet qui s'ouvre depuis le bas (src/app/phone.js) -->
+      <div class="sidebar-pane" id="sidebar-pane">
+        <div class="sheet-head">
+          <span>Tables</span>
+          <button type="button" id="sidebar-close" aria-label="Fermer la liste des tables">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+        <div class="sidebar" id="sidebar"></div>
+      </div>
 
       <div class="canvas-pane">
         <div class="canvas-wrap" id="canvas-wrap" tabindex="0" role="region" aria-label="Schéma des tables">
@@ -118,6 +131,7 @@
           <button type="button" class="legend-head" id="legend-toggle" aria-expanded="false" aria-controls="legend-body">
             <span>Légende</span>
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8l4 4 4-4"/></svg>
+            <svg class="sheet-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
           </button>
           <div class="legend-body" id="legend-body"></div>
         </div>
@@ -126,6 +140,7 @@
           <button type="button" class="health-head" id="health-toggle" aria-expanded="false" aria-controls="health-body">
             <span>Santé du modèle</span>
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8l4 4 4-4"/></svg>
+            <svg class="sheet-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
           </button>
           <div class="health-body" id="health-body"></div>
         </div>
@@ -136,8 +151,35 @@
           <button class="zoom-btn" id="zoom-in" title="Zoom avant" aria-label="Zoom avant">+</button>
           <button class="zoom-fit" id="zoom-fit" title="Tout afficher">Ajuster</button>
         </div>
+
+        <!-- Téléphone seulement : fond sombre derrière un volet ouvert -->
+        <div class="phone-veil" id="phone-veil"></div>
       </div>
     </div>
+
+    <!-- Téléphone seulement : les actions, à portée du pouce -->
+    <nav class="phone-bar" id="phone-bar" aria-label="Actions">
+      <button type="button" id="phone-tables" aria-expanded="false" aria-controls="sidebar-pane">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        Tables
+      </button>
+      <button type="button" id="phone-all" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+        Tout voir
+      </button>
+      <button type="button" id="phone-legend" aria-expanded="false" aria-controls="legend">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/></svg>
+        Légende
+      </button>
+      <button type="button" id="phone-health" aria-expanded="false" aria-controls="health-panel">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>
+        Santé
+      </button>
+      <button type="button" id="phone-pdf" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>
+        PDF
+      </button>
+    </nav>
   </div>
 
   <div class="tooltip" id="tooltip">

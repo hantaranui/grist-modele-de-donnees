@@ -10,6 +10,7 @@ import { setupFocusMode } from "./app/focusMode.js";
 import { setupLinkDrawing } from "./app/linkDrawing.js";
 import { setupPanDrag } from "./app/panDrag.js";
 import { setupPanels } from "./app/panels.js";
+import { setupPhone } from "./app/phone.js";
 import { setupSchemaSubmit } from "./app/schemaSubmit.js";
 import { setupSearchResults } from "./app/searchResults.js";
 import { setupViewport } from "./app/viewport.js";
@@ -35,6 +36,7 @@ export function initApp(dom, rawTables = TABLES, options = {}) {
     tooltip: createTooltipController(dom.tooltip, dom.ttTable, dom.ttName, dom.ttType, dom.ttExtra)
   };
 
+  setupPhone(app);
   setupViewport(app);
   setupDisplay(app);
   setupPanels(app);
@@ -79,5 +81,5 @@ export function initApp(dom, rawTables = TABLES, options = {}) {
   });
 
   app.renderAll();
-  app.fitWhenReady();
+  app.fitWhenReady(app.isPhone() ? app.showStartTable : app.fitToView);
 }

@@ -14,6 +14,7 @@ export function setupDownloadPdf(app) {
     const canDownloadFull = !hasDraft && state.showAll && tables.length > 0;
     const canDownloadFocus = !hasDraft && !state.showAll && Boolean(state.focusPositions && state.focused);
     dom.downloadPdf.disabled = !(canDownloadFull || canDownloadFocus);
+    dom.phonePdfBtn.disabled = dom.downloadPdf.disabled;
     if (canDownloadFull) dom.downloadPdf.title = "Télécharger le modèle entier en PDF";
     else if (canDownloadFocus) dom.downloadPdf.title = "Télécharger le focus en PDF";
     else if (hasDraft) dom.downloadPdf.title = "Validez ou annulez d'abord le brouillon du mode édition";
@@ -29,12 +30,13 @@ export function setupDownloadPdf(app) {
     // Les vraies tables complètes (tous les champs), même si l'écran les résume.
     const shownIds = new Set(view.tables.map((t) => t.id));
     const fullTables = display.displayTables.filter((t) => shownIds.has(t.id));
-    const routes = focusWireRoutes(view.connections, view.positions, state.focused);
+    const positions = app.focusPdfPositions(view);
+    const routes = focusWireRoutes(view.connections, positions, state.focused);
     return exportFocusPdf({
       shownTables: view.tables,
       fullTables,
       connections: view.connections,
-      positions: view.positions,
+      positions,
       routes,
       focusedId: state.focused,
       date: new Date()
@@ -55,6 +57,7 @@ export function setupDownloadPdf(app) {
   }
 
   dom.downloadPdf.addEventListener("click", downloadPdf);
+  dom.phonePdfBtn.addEventListener("click", downloadPdf);
 
   Object.assign(app, { updateDownloadButton });
 }

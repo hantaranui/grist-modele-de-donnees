@@ -3,6 +3,7 @@ import { tableById } from "../data/tables.js";
 import { CARD_W } from "../constants.js";
 import { focusLinkedTablesOrdered, focusTableIds, summarizeLinkedTables } from "../focus.js";
 import { cardHeight, focusLayout, shiftTablesBelow } from "../layout.js";
+import { stackLayout, stackOrder } from "../phoneLayout.js";
 import { FOCUS_MIN_ZOOM, computeFitZoom, computeFocusZoom, needsFocusSummary, tablesBounds } from "../zoom.js";
 
 // Marge au-dessus de la table choisie quand tout ne tient pas à l'écran
@@ -45,12 +46,28 @@ export function setupFocusMode(app) {
     const display = focusSource(rawDisplay); // résumé inclus s'il est actif
     const focusedTable = tableById(display.displayTables, state.focused);
     const linked = focusLinkedTablesOrdered(display.displayTables, display.displayConnections, state.focused);
-    state.focusPositions = focusLayout(focusedTable, linked);
+    if (!app.isPhone()) {
+      state.focusPositions = focusLayout(focusedTable, linked);
+      return;
+    }
+    const ordered = stackOrder(linked, display.displayConnections, state.focused);
+    state.focusPositions = stackLayout([focusedTable, ...ordered], app.viewportSize().width);
+  }
+
+  // Le PDF garde toujours le rangement en colonnes, même depuis un téléphone.
+  function focusPdfPositions(view) {
+    if (!app.isPhone()) return view.positions;
+    const linked = focusLinkedTablesOrdered(view.tables, view.connections, state.focused);
+    return focusLayout(tableById(view.tables, state.focused), linked);
   }
 
   // Zoom du focus puis centrage. Tout tient au plancher de zoom : on centre
   // l'ensemble. Sinon : la table choisie, centrée en largeur, en-tête visible en haut.
   function frameFocusView(view) {
+    if (app.isPhone()) {
+      app.frameStack();
+      return;
+    }
     const bounds = tablesBounds(view.tables, view.positions, CARD_W, cardHeight);
     const viewport = app.viewportSize();
     app.setExactZoom(computeFocusZoom(bounds, viewport));
@@ -92,15 +109,17 @@ export function setupFocusMode(app) {
     // Mémoire du zoom et du défilement : seulement au premier focus.
     if (!state.focusMemory) state.focusMemory = app.rememberView();
     selectTable(id);
+    app.noteFocus(id);
     state.expandedIds.clear(); // un autre focus : plus aucune table dépliée
     // 1) Rangement complet (sans résumé) pour mesurer ce qu'il faudrait afficher.
-    state.focusSummarized = false;
+    //    Sur téléphone, les tables liées sont toujours résumées.
+    state.focusSummarized = app.isPhone();
     computeFocusPositions(display);
     // 2) Si cela serait illisible (zoom d'ajustement sous le plancher), on résume
     //    les tables liées et on range de nouveau. Le choix reste le même jusqu'à
     //    la sortie de ce focus. Sans taille d'écran connue (0), on ne résume pas.
     const viewport = app.viewportSize();
-    if (viewport.width > 0 && viewport.height > 0) {
+    if (!app.isPhone() && viewport.width > 0 && viewport.height > 0) {
       const bounds = tablesBounds(app.currentView(display).tables, state.focusPositions, CARD_W, cardHeight);
       if (needsFocusSummary(bounds, viewport)) {
         state.focusSummarized = true;
@@ -135,7 +154,9 @@ export function setupFocusMode(app) {
 
   function setFocus(id) {
     if (!id) {
-      leaveFocusToResults();
+      // Téléphone : toucher à côté, ou la table déjà choisie, ne ferme pas la
+      // pile (tout le schéma serait illisible). Voir « Tout voir » dans phone.js.
+      if (!(app.isPhone() && state.focusPositions)) leaveFocusToResults();
     } else if (state.editMode) {
       // Mode édition : ancien comportement (cartes grisées, rien ne bouge).
       selectTable(id);
@@ -239,6 +260,7 @@ export function setupFocusMode(app) {
   Object.assign(app, {
     focusView,
     computeFocusPositions,
+    focusPdfPositions,
     clearFocusState,
     leaveFocus,
     leaveFocusToResults,

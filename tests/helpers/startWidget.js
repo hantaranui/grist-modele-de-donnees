@@ -19,7 +19,11 @@ function fakeBrowserFeatures(viewport) {
   Object.defineProperty(HTMLElement.prototype, "clientHeight", sizeOf("height"));
   Element.prototype.scrollIntoView = vi.fn();
   Element.prototype.setPointerCapture = vi.fn();
-  window.matchMedia = () => ({ matches: true });
+  // viewport.isPhone : l'écran est un téléphone. Les autres questions (animations réduites) : oui.
+  window.matchMedia = (query) => ({
+    matches: query.includes("pointer: coarse") ? Boolean(viewport.isPhone) : true,
+    addEventListener() {}
+  });
   globalThis.CSS = { escape: (text) => String(text).replace(/["\\]/g, "\\$&") };
 }
 
@@ -120,11 +124,17 @@ export async function startDemo(viewport) {
 
 // Dans un faux document Grist. `tableNames` : une table = une colonne « Nom ».
 // Renvoie les actions reçues et de quoi provoquer une panne.
-export async function startInGrist(tableNames = ["Livres"]) {
+export async function startInGrist(tableNames = ["Livres"], { viewport, links = [] } = {}) {
   const tables = tableNames.map((tableId, i) => ({ id: i + 1, tableId, summarySourceTable: 0 }));
   const columns = tables.map((t) => ({
     id: t.id, parentId: t.id, parentPos: 1, colId: "Nom", label: "Nom", type: "Text", isFormula: false, formula: ""
   }));
+  // links : [["Exemplaires", "Livres"], …] ajoute une Référence de l'une vers l'autre.
+  links.forEach(([from, to]) => {
+    const parentId = tableNames.indexOf(from) + 1;
+    const id = columns.length + 1;
+    columns.push({ id, parentId, parentPos: id, colId: to, label: to, type: `Ref:${to}`, isFormula: false, formula: "" });
+  });
   const grist = { actions: [], failReads: false, tables, columns };
   const toColumns = (rows) => {
     const result = { id: [] };
@@ -160,6 +170,6 @@ export async function startInGrist(tableNames = ["Livres"]) {
   vi.doMock("../../src/data/resolveSource.js", () => ({ isInIframe: () => true, withTimeout: (promise) => promise }));
   vi.doMock("../../src/data/gristOrigin.js", () => ({ detectParentOrigin: () => "https://grist-un.example.com" }));
   vi.doMock("../../src/data/loadGristPluginApi.js", () => ({ loadGristPluginApi: async () => {} }));
-  await boot();
+  await boot(viewport);
   return grist;
 }

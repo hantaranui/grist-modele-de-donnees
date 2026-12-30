@@ -29,6 +29,16 @@ const dom = {
   canvasContent: byId("canvas-content"),
   demoBanner: byId("demo-banner"), // bande visible seulement hors de Grist
   emptyState: byId("empty-state"),
+  phoneBar: byId("phone-bar"), // barre du bas, sur téléphone seulement
+  phoneTablesBtn: byId("phone-tables"),
+  phoneAllBtn: byId("phone-all"),
+  phoneLegendBtn: byId("phone-legend"),
+  phoneHealthBtn: byId("phone-health"),
+  phonePdfBtn: byId("phone-pdf"),
+  phoneSearchBtn: byId("phone-search"),
+  phoneVeil: byId("phone-veil"),
+  sidebarPane: byId("sidebar-pane"),
+  sidebarClose: byId("sidebar-close"),
   zoomControls: byId("zoom-controls"),
   wires: byId("wires"),
   zoomIn: byId("zoom-in"),

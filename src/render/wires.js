@@ -1,4 +1,4 @@
-import { fieldAnchor, tableAnchor, connectorPath } from "../geometry.js";
+import { fieldAnchor, tableAnchor, connectorPath, lanePath } from "../geometry.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -20,6 +20,8 @@ export function computeWirePaths(connections, positions, routes = null) {
           route && route.targetOffset !== undefined ? route.targetOffset : c.targetOffset,
           route ? route.toSide : "left"
         );
+    // Téléphone : la liaison passe par une voie à gauche des cartes (voir phoneLayout.js).
+    if (route && route.laneX !== undefined) return { conn: c, d: lanePath(a, b, c.kind, route.laneX) };
     return { conn: c, d: connectorPath(a, b, c.kind, route ? route.midRatio : 0.5) };
   });
 }

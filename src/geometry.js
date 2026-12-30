@@ -79,6 +79,23 @@ export function connectorPath(a, b, kind, midRatio = 0.5) {
   ].join(" ");
 }
 
+// Téléphone : liaison entre deux cartes empilées. Elle sort à gauche de l'une,
+// suit la voie verticale laneX, puis revient à gauche de l'autre. Seule la
+// marque d'arrivée est dessinée.
+export function lanePath(a, b, kind, laneX, cornerRadius = 8) {
+  const dirY = Math.sign(b.y - a.y) || 1;
+  const r = Math.min(cornerRadius, Math.abs(b.y - a.y) / 2, Math.abs(a.x - laneX));
+  return [
+    `M ${a.x} ${a.y}`,
+    `L ${laneX + r} ${a.y}`,
+    `Q ${laneX} ${a.y} ${laneX} ${a.y + dirY * r}`,
+    `L ${laneX} ${b.y - dirY * r}`,
+    `Q ${laneX} ${b.y} ${laneX + r} ${b.y}`,
+    `L ${b.x} ${b.y}`,
+    cardinalityMarker(b, 1, kind === "reflist" ? "many" : "one")
+  ].join(" ");
+}
+
 // Hauteur (y) de l'extrémité d'une liaison sur une table donnée.
 // - table source : la ligne du champ (fieldIndex) ;
 // - table cible d'une liaison bidirectionnelle : la ligne du champ miroir

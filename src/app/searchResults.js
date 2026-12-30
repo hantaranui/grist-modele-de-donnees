@@ -1,6 +1,7 @@
 import { buildConnections } from "../data/connections.js";
 import { CARD_W } from "../constants.js";
 import { cardHeight, searchLayout } from "../layout.js";
+import { stackLayout } from "../phoneLayout.js";
 import { matchingTableIds, summarizeMatches } from "../search.js";
 import { needsFocusSummary, tablesBounds } from "../zoom.js";
 
@@ -33,6 +34,11 @@ export function setupSearchResults(app) {
     const ids = matchingTableIds(display.displayTables, query);
     if (ids.size === 0) return null;
     const pick = (list) => list.filter((t) => ids.has(t.id));
+    // Téléphone : toujours résumées et empilées.
+    if (app.isPhone()) {
+      const found = pick(summarizeMatches(display.displayTables, query));
+      return { query, isSummarized: true, positions: stackLayout(found, app.viewportSize().width) };
+    }
     const full = pick(display.displayTables);
     const fullPositions = searchLayout(full);
     const fits = !needsFocusSummary(tablesBounds(full, fullPositions, CARD_W, cardHeight), app.viewportSize());
@@ -53,7 +59,8 @@ export function setupSearchResults(app) {
     if (!state.searchView) state.searchMemory = app.rememberView();
     state.searchView = searchView;
     app.renderAll();
-    app.fitToView();
+    if (app.isPhone()) app.frameStack();
+    else app.fitToView();
   }
 
   // Ferme les résultats et rend le zoom et le défilement d'avant la recherche.
