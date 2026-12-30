@@ -21,6 +21,7 @@ export function setupDownloadPdf(app) {
     else if (tables.length === 0) dom.downloadPdf.title = "Aucune table à télécharger";
     else if (state.editMode) dom.downloadPdf.title = "Passez sur « Toutes les liaisons » pour télécharger le modèle entier";
     else dom.downloadPdf.title = "Choisissez une table, ou passez sur « Toutes les liaisons »";
+    dom.phonePdfBtn.title = dom.downloadPdf.disabled ? "Choisissez une table, ou touchez « Tout voir »" : "";
   }
 
   // Crée le PDF du focus. Renvoie le nom du fichier.

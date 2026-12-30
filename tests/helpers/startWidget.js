@@ -8,7 +8,11 @@ import { vi } from "vitest";
 const VIEWPORT = { width: 1100, height: 700 };
 const html = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
 
+let screenListeners = [];
+let currentViewport = null;
+
 function fakeBrowserFeatures(viewport) {
+  currentViewport = viewport;
   const sizeOf = (key) => ({
     configurable: true,
     get() {
@@ -20,11 +24,28 @@ function fakeBrowserFeatures(viewport) {
   Element.prototype.scrollIntoView = vi.fn();
   Element.prototype.setPointerCapture = vi.fn();
   // viewport.isPhone : l'écran est un téléphone. Les autres questions (animations réduites) : oui.
+  screenListeners = [];
   window.matchMedia = (query) => ({
-    matches: query.includes("pointer: coarse") ? Boolean(viewport.isPhone) : true,
-    addEventListener() {}
+    get matches() {
+      return query.includes("pointer: coarse") ? Boolean(viewport.isPhone) : true;
+    },
+    addEventListener: (_, listener) => screenListeners.push(listener)
   });
+  // Prévient quand la zone du schéma reçoit enfin une taille (voir resizeScreen).
+  globalThis.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; }
+    observe() { screenListeners.push(this.callback); }
+    disconnect() { screenListeners = screenListeners.filter((listener) => listener !== this.callback); }
+  };
   globalThis.CSS = { escape: (text) => String(text).replace(/["\\]/g, "\\$&") };
+}
+
+// Change la taille ou le type d'écran, puis prévient le widget comme un navigateur.
+export function resizeScreen(changes) {
+  Object.assign(currentViewport, changes);
+  if (changes.width) window.innerWidth = changes.width;
+  window.dispatchEvent(new Event("resize"));
+  [...screenListeners].forEach((listener) => listener());
 }
 
 export const byId = (id) => document.getElementById(id);

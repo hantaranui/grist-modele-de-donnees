@@ -48,18 +48,23 @@ export function setupSearchResults(app) {
 
   // Affiche et cadre les résultats (jamais en mode édition ni en focus).
   function showSearchResults() {
-    if (state.editMode || state.focusPositions || state.search.trim() === "") return;
+    const isPhone = app.isPhone();
+    // Sur téléphone, la table choisie reste affichée jusqu'aux résultats.
+    if (state.editMode || (state.focusPositions && !isPhone) || state.search.trim() === "") return;
     const searchView = computeSearchView(app.getDisplay(), state.search);
     // Aucun résultat : toutes les tables, estompées, avec la vue d'avant.
+    // Sur téléphone : la vue d'avant, et une phrase sous le champ.
     if (!searchView) {
-      closeSearchResults();
+      if (isPhone) app.showViewBeforeSearch({ noResult: true });
+      else closeSearchResults();
       return;
     }
+    if (isPhone) app.prepareSearchResults();
     // Vue d'avant : mémorisée une seule fois, au premier affichage des résultats.
     if (!state.searchView) state.searchMemory = app.rememberView();
     state.searchView = searchView;
     app.renderAll();
-    if (app.isPhone()) app.frameStack();
+    if (isPhone) app.frameStack();
     else app.fitToView();
   }
 
@@ -88,6 +93,11 @@ export function setupSearchResults(app) {
     state.search = e.target.value;
     clearTimeout(searchTimer);
     const isEmpty = state.search.trim() === "";
+    if (app.isPhone()) {
+      if (isEmpty) app.showViewBeforeSearch();
+      else searchTimer = setTimeout(showSearchResults, SEARCH_DELAY);
+      return;
+    }
     if (!isEmpty && state.focusPositions) app.leaveFocus(); // chercher quitte le focus
     // Estompage immédiat ; les résultats s'affichent après une courte pause.
     app.applySearch(app.getDisplay().displayTables);

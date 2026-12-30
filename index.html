@@ -39,6 +39,8 @@
       <div class="search-wrap">
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="9" cy="9" r="6"/><path d="m17 17-4-4"/></svg>
         <input id="search" type="text" name="modele-table-search" autocomplete="off" placeholder="Rechercher une table ou un champ…" aria-label="Rechercher une table ou un champ">
+        <!-- Téléphone seulement : affichée par src/app/phone.js -->
+        <p class="search-empty" id="search-empty" role="status" hidden>Aucune table ni aucun champ trouvé.</p>
       </div>
       <!-- Téléphone seulement : ouvre et ferme le champ de recherche -->
       <button type="button" class="phone-search" id="phone-search" aria-expanded="false" aria-controls="search" aria-label="Rechercher">

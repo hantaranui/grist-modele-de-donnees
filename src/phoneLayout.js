@@ -76,7 +76,7 @@ export function stackWireRoutes(connections, positions, focusedId) {
   lanes.forEach((group, i) => {
     const laneX = positions[focusedId].x - FIRST_LANE - i * gap;
     // targetOffset 0 : arrivée au milieu du titre.
-    group.forEach((c) => routes.set(c.key, { fromSide: "left", toSide: "left", midRatio: 0.5, targetOffset: 0, laneX }));
+    group.forEach((c) => routes.set(c.key, { fromSide: "left", toSide: "left", targetOffset: 0, laneX }));
   });
   return routes;
 }

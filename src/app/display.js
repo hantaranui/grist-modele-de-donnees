@@ -151,7 +151,10 @@ export function setupDisplay(app) {
       // recherche (hors focus), « + n autres champs » ouvre le focus de la table.
       onSummaryExpand: (id) => (state.focusPositions ? app.setExpanded(id, true) : app.setFocus(id)),
       onSummaryCollapse: (id) => app.setExpanded(id, false),
+      // Sur téléphone, pas d'infobulle sur ce qui se touche (titres, références) :
+      // elle peut obliger à toucher deux fois.
       onFieldHover: (row) => {
+        if (app.isPhone() && row.classList.contains("is-ref")) return;
         const table = tableById(displayTables, row.dataset.table);
         const field = table.fields.find((f) => f.name === row.dataset.field);
         tooltip.show(field, table.id);
@@ -161,7 +164,9 @@ export function setupDisplay(app) {
       onRefEnter: (row) => setHoveredConn(`${row.dataset.table}.${row.dataset.field}`),
       onRefLeave: () => setHoveredConn(null),
       onRefJump: app.jumpTo,
-      onTableHover: (tableId) => tooltip.showTable(tableById(displayTables, tableId)),
+      onTableHover: (tableId) => {
+        if (!app.isPhone()) tooltip.showTable(tableById(displayTables, tableId));
+      },
       onTableMove: (event) => tooltip.move(event),
       onTableLeave: () => tooltip.hide()
     };

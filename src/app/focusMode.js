@@ -80,6 +80,14 @@ export function setupFocusMode(app) {
     dom.canvasWrap.scrollTop = pos.y * state.zoom - FOCUS_TOP_PADDING;
   }
 
+  // Téléphone tourné : même table, mêmes tables dépliées, nouvelle largeur.
+  function restackFocus() {
+    const display = app.getDisplay();
+    computeFocusPositions(display);
+    app.renderAll();
+    app.frameStack();
+  }
+
   // Marque une table comme choisie : badge de focus et retour en « Mode focus ».
   function selectTable(id) {
     state.focused = id;
@@ -261,6 +269,7 @@ export function setupFocusMode(app) {
     focusView,
     computeFocusPositions,
     focusPdfPositions,
+    restackFocus,
     clearFocusState,
     leaveFocus,
     leaveFocusToResults,

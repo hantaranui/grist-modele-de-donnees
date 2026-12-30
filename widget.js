@@ -937,15 +937,20 @@
     return groups;
   }
   function renderSidebar(sidebarEl, tables, focusedId, onSelect, orphanIds = /* @__PURE__ */ new Set()) {
+    const keyboardRow = sidebarEl.contains(document.activeElement) ? document.activeElement.dataset.table : null;
     sidebarEl.innerHTML = "";
     groupTables(tables).forEach((groupTables_, groupName) => {
       const wrap = document.createElement("div");
       wrap.className = "sidebar-group";
       wrap.innerHTML = `<div class="sidebar-group-label">${escapeHtml(groupName)}</div>`;
       groupTables_.forEach((t2) => {
-        const row = document.createElement("div");
+        const row = document.createElement("button");
+        row.type = "button";
         row.className = "sidebar-row";
-        if (t2.id === focusedId) row.classList.add("is-focused");
+        if (t2.id === focusedId) {
+          row.classList.add("is-focused");
+          row.setAttribute("aria-current", "true");
+        }
         row.dataset.table = t2.id;
         const orphanMark = orphanIds.has(t2.id) ? '<span class="orphan-dot" title="Aucune liaison entrante ni sortante">\u25CF</span>' : "";
         row.innerHTML = `<span class="name">${escapeHtml(t2.id)}</span>${orphanMark}<span class="count">${t2.fields.length}</span>`;
@@ -954,6 +959,9 @@
       });
       sidebarEl.appendChild(wrap);
     });
+    if (keyboardRow) {
+      [...sidebarEl.querySelectorAll(".sidebar-row")].find((row) => row.dataset.table === keyboardRow)?.focus({ preventScroll: true });
+    }
   }
   function applySidebarSearch(sidebarEl, tables, query) {
     const byId2 = new Map(tables.map((t2) => [t2.id, t2]));
@@ -1258,7 +1266,7 @@
     const gap = lanes.length > 1 ? Math.min(LANE_GAP, (LAST_LANE - FIRST_LANE) / (lanes.length - 1)) : 0;
     lanes.forEach((group, i3) => {
       const laneX = positions[focusedId].x - FIRST_LANE - i3 * gap;
-      group.forEach((c2) => routes.set(c2.key, { fromSide: "left", toSide: "left", midRatio: 0.5, targetOffset: 0, laneX }));
+      group.forEach((c2) => routes.set(c2.key, { fromSide: "left", toSide: "left", targetOffset: 0, laneX }));
     });
     return routes;
   }
@@ -1360,7 +1368,10 @@
         // recherche (hors focus), « + n autres champs » ouvre le focus de la table.
         onSummaryExpand: (id) => state.focusPositions ? app.setExpanded(id, true) : app.setFocus(id),
         onSummaryCollapse: (id) => app.setExpanded(id, false),
+        // Sur téléphone, pas d'infobulle sur ce qui se touche (titres, références) :
+        // elle peut obliger à toucher deux fois.
         onFieldHover: (row) => {
+          if (app.isPhone() && row.classList.contains("is-ref")) return;
           const table = tableById(displayTables, row.dataset.table);
           const field = table.fields.find((f2) => f2.name === row.dataset.field);
           tooltip.show(field, table.id);
@@ -1370,7 +1381,9 @@
         onRefEnter: (row) => setHoveredConn(`${row.dataset.table}.${row.dataset.field}`),
         onRefLeave: () => setHoveredConn(null),
         onRefJump: app.jumpTo,
-        onTableHover: (tableId) => tooltip.showTable(tableById(displayTables, tableId)),
+        onTableHover: (tableId) => {
+          if (!app.isPhone()) tooltip.showTable(tableById(displayTables, tableId));
+        },
         onTableMove: (event) => tooltip.move(event),
         onTableLeave: () => tooltip.hide()
       };
@@ -15631,6 +15644,7 @@
       else if (tables.length === 0) dom2.downloadPdf.title = "Aucune table \xE0 t\xE9l\xE9charger";
       else if (state.editMode) dom2.downloadPdf.title = "Passez sur \xAB Toutes les liaisons \xBB pour t\xE9l\xE9charger le mod\xE8le entier";
       else dom2.downloadPdf.title = "Choisissez une table, ou passez sur \xAB Toutes les liaisons \xBB";
+      dom2.phonePdfBtn.title = dom2.downloadPdf.disabled ? "Choisissez une table, ou touchez \xAB Tout voir \xBB" : "";
     }
     function downloadFocusPdf() {
       const display = app.getDisplay();
@@ -15770,7 +15784,9 @@
       dom2.editModeToggle.setAttribute("aria-pressed", String(on));
       dom2.editModeBanner.classList.toggle("is-visible", on);
       app.renderAll();
-      if (!on) app.showSearchResults();
+      if (on) return;
+      app.showSearchResults();
+      app.refreshScreen();
     }
     function startNewTableDraft() {
       if (activeDraftCancel) return;
@@ -15944,6 +15960,12 @@
       dom2.canvasWrap.scrollLeft = (pos.x + CARD_W / 2) * state.zoom - viewport.width / 2;
       dom2.canvasWrap.scrollTop = pos.y * state.zoom - FOCUS_TOP_PADDING;
     }
+    function restackFocus() {
+      const display = app.getDisplay();
+      computeFocusPositions(display);
+      app.renderAll();
+      app.frameStack();
+    }
     function selectTable(id) {
       state.focused = id;
       app.setShowAll(false);
@@ -16066,6 +16088,7 @@
       focusView,
       computeFocusPositions,
       focusPdfPositions,
+      restackFocus,
       clearFocusState,
       leaveFocus,
       leaveFocusToResults,
@@ -16458,7 +16481,8 @@
       [dom2.sidebar, dom2.legend, dom2.healthPanel, dom2.zoomControls, dom2.phoneBar].forEach((el) => {
         el.toggleAttribute("inert", isCovered);
       });
-      dom2.canvasWrap.toggleAttribute("inert", isCovered || state.isSubmitting);
+      const isUnderSheet = document.body.classList.contains("has-sheet");
+      dom2.canvasWrap.toggleAttribute("inert", isCovered || state.isSubmitting || isUnderSheet);
       dom2.editModeBanner.toggleAttribute("inert", state.isSubmitting);
     }
     function updateStagingToolbar() {
@@ -16513,7 +16537,10 @@
       return tables.find((t2) => (counts.get(t2.id) ?? 0) === best)?.id;
     }
     function showStartTable() {
-      app.fitToView();
+      if (state.focusPositions) {
+        app.frameStack();
+        return;
+      }
       const id = tableById(tables, lastTableId) ? lastTableId : startTableId();
       if (id) app.setFocus(id);
     }
@@ -16535,10 +16562,12 @@
     function showSheet(sheetToOpen) {
       sheets.forEach((sheet) => setSheetOpen(sheet, sheet === sheetToOpen));
       document.body.classList.toggle("has-sheet", Boolean(sheetToOpen));
+      app.updateInertAreas();
       if (sheetToOpen) sheetToOpen.first.focus({ preventScroll: true });
     }
+    const openedSheet = () => sheets.find((sheet) => sheet.button.getAttribute("aria-expanded") === "true");
     function closeSheet() {
-      const opened = sheets.find((sheet) => sheet.button.getAttribute("aria-expanded") === "true");
+      const opened = openedSheet();
       showSheet(null);
       if (opened) opened.button.focus({ preventScroll: true });
     }
@@ -16552,45 +16581,71 @@
     dom2.healthBody.addEventListener("click", (e) => {
       if (isPhone() && e.target.closest(".health-item-chip")) closeSheet();
     });
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && isPhone()) closeSheet();
+    function showWholeModel() {
+      dom2.modeAllBtn.click();
+      app.fitToView();
+    }
+    dom2.phoneAllBtn.addEventListener("click", () => {
+      showSheet(null);
+      closeSearch();
+      showWholeModel();
     });
-    const isSearching = () => document.body.classList.contains("is-searching");
+    const isSearching = () => dom2.phoneSearchBtn.getAttribute("aria-expanded") === "true";
+    let isRestoring = false;
+    let wasWholeModel = false;
     function showSearchField(visible) {
       document.body.classList.toggle("is-searching", visible);
       dom2.phoneSearchBtn.setAttribute("aria-expanded", String(visible));
+      dom2.searchEmpty.hidden = true;
+    }
+    function showViewBeforeSearch({ noResult = false } = {}) {
+      dom2.searchEmpty.hidden = !noResult;
+      if (!state.searchView) return;
+      app.closeSearchResults();
+      isRestoring = true;
+      if (wasWholeModel) showWholeModel();
+      else showStartTable();
+      isRestoring = false;
+    }
+    function prepareSearchResults() {
+      dom2.searchEmpty.hidden = true;
+      if (state.focusPositions) app.leaveFocus();
+      app.setShowAll(false);
+    }
+    function closeSearch() {
+      showViewBeforeSearch();
+      showSearchField(false);
+      app.clearSearch();
     }
     dom2.phoneSearchBtn.addEventListener("click", () => {
       showSheet(null);
       if (isSearching()) {
         closeSearch();
-        if (!state.focused) app.setFocus(lastTableId);
         return;
       }
+      wasWholeModel = state.showAll;
       showSearchField(true);
-      if (state.search.trim() !== "" && state.focusPositions) app.leaveFocusToResults();
+      app.showSearchResults();
       dom2.search.focus();
     });
-    function closeSearch() {
-      showSearchField(false);
-      app.clearSearch();
-    }
     function noteFocus(id) {
       lastTableId = id;
-      if (isPhone()) showSearchField(false);
+      if (isPhone() && !isRestoring) showSearchField(false);
     }
-    dom2.phoneAllBtn.addEventListener("click", () => {
-      showSheet(null);
-      closeSearch();
-      dom2.modeAllBtn.click();
-      app.fitToView();
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || !isPhone()) return;
+      if (openedSheet()) {
+        closeSheet();
+      } else if (isSearching()) {
+        closeSearch();
+        dom2.phoneSearchBtn.focus({ preventScroll: true });
+      }
     });
     function applyScreen() {
       document.body.classList.toggle("is-phone", isPhone());
     }
     function refreshLayout() {
       const id = state.focused;
-      if (state.editMode) return;
       if (state.focusPositions) {
         app.leaveFocus();
         app.fitToView();
@@ -16603,21 +16658,33 @@
         app.fitToView();
       }
     }
-    phoneScreen.addEventListener("change", () => {
+    function refreshScreen() {
+      if (state.editMode || isPhone() === document.body.classList.contains("is-phone")) return;
       showSheet(null);
       showSearchField(isPhone() && Boolean(state.searchView));
       applyScreen();
       refreshLayout();
-    });
+    }
+    phoneScreen.addEventListener("change", refreshScreen);
     let lastWidth = window.innerWidth;
     window.addEventListener("resize", () => {
       if (window.innerWidth === lastWidth) return;
       lastWidth = window.innerWidth;
-      if (isPhone()) refreshLayout();
+      if (!isPhone()) return;
+      if (state.focusPositions) app.restackFocus();
+      else refreshLayout();
     });
     document.body.classList.remove("has-sheet", "is-searching");
     applyScreen();
-    Object.assign(app, { isPhone, showStartTable, noteFocus, closeSheet });
+    Object.assign(app, {
+      isPhone,
+      showStartTable,
+      noteFocus,
+      closeSheet,
+      refreshScreen,
+      showViewBeforeSearch,
+      prepareSearchResults
+    });
   }
 
   // src/data/gristTypeMapping.js
@@ -17063,16 +17130,19 @@ ${summary}`,
       return { query, isSummarized: true, positions: searchLayout(pick(summarizeMatches(display.displayTables, query))) };
     }
     function showSearchResults() {
-      if (state.editMode || state.focusPositions || state.search.trim() === "") return;
+      const isPhone = app.isPhone();
+      if (state.editMode || state.focusPositions && !isPhone || state.search.trim() === "") return;
       const searchView = computeSearchView(app.getDisplay(), state.search);
       if (!searchView) {
-        closeSearchResults();
+        if (isPhone) app.showViewBeforeSearch({ noResult: true });
+        else closeSearchResults();
         return;
       }
+      if (isPhone) app.prepareSearchResults();
       if (!state.searchView) state.searchMemory = app.rememberView();
       state.searchView = searchView;
       app.renderAll();
-      if (app.isPhone()) app.frameStack();
+      if (isPhone) app.frameStack();
       else app.fitToView();
     }
     function closeSearchResults() {
@@ -17098,6 +17168,11 @@ ${summary}`,
       state.search = e.target.value;
       clearTimeout(searchTimer);
       const isEmpty = state.search.trim() === "";
+      if (app.isPhone()) {
+        if (isEmpty) app.showViewBeforeSearch();
+        else searchTimer = setTimeout(showSearchResults, SEARCH_DELAY);
+        return;
+      }
       if (!isEmpty && state.focusPositions) app.leaveFocus();
       app.applySearch(app.getDisplay().displayTables);
       if (isEmpty) closeSearchResults();
@@ -17248,8 +17323,10 @@ ${summary}`,
       app.updateDownloadButton();
     });
     dom2.resetLayout.addEventListener("click", () => {
-      if (state.focusPositions) app.leaveFocus();
+      if (state.focused) app.leaveFocus();
       app.clearSearch();
+      app.setShowAll(false);
+      app.updateDownloadButton();
       const positions = resetPositions(state);
       dom2.canvasContent.querySelectorAll(".table-card").forEach((card) => {
         const pos = positions[card.dataset.id];
@@ -17263,7 +17340,7 @@ ${summary}`,
       app.fitToView();
     });
     app.renderAll();
-    app.fitWhenReady(app.isPhone() ? app.showStartTable : app.fitToView);
+    app.fitWhenReady(() => app.isPhone() ? app.showStartTable() : app.fitToView());
   }
 
   // src/data/resolveSource.js
@@ -17336,6 +17413,7 @@ ${summary}`,
     phoneLegendBtn: byId("phone-legend"),
     phoneHealthBtn: byId("phone-health"),
     phonePdfBtn: byId("phone-pdf"),
+    searchEmpty: byId("search-empty"),
     phoneSearchBtn: byId("phone-search"),
     phoneVeil: byId("phone-veil"),
     sidebarPane: byId("sidebar-pane"),

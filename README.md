@@ -95,7 +95,7 @@ Vous n'avez pas besoin de compte Grist. La démonstration montre une bibliothèq
 ## 🚧 Limites connues
 
 - Le mode édition n'est pas disponible sur téléphone : il est prévu pour un ordinateur.
-- Les cartes et la barre latérale ne sont pas encore accessibles au clavier.
+- Au clavier, on choisit une table dans la liste, mais les cartes ne sont pas encore accessibles.
 - Si vous modifiez la structure ailleurs dans Grist, rechargez le widget pour voir le changement.
 - Le widget ne fonctionne pas en cadre intégré (iframe) dans une page web autre que Grist. Utilisez plutôt un lien.
 

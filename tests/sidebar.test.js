@@ -17,6 +17,18 @@ describe("groupTables", () => {
 });
 
 describe("renderSidebar", () => {
+  it("chaque table est un vrai bouton, et garde le focus clavier quand la liste est refaite", () => {
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    renderSidebar(el, TABLES, null, () => {});
+    el.querySelector('[data-table="Livres"]').focus();
+    renderSidebar(el, TABLES, "Livres", () => {});
+    expect(document.activeElement.tagName).toBe("BUTTON");
+    expect(document.activeElement.dataset.table).toBe("Livres");
+    expect(document.activeElement.getAttribute("aria-current")).toBe("true");
+    el.remove();
+  });
+
   it("n'injecte pas un nom de table malveillant comme élément DOM réel", () => {
     const el = document.createElement("div");
     const malicious = [

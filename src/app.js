@@ -62,10 +62,12 @@ export function initApp(dom, rawTables = TABLES, options = {}) {
   });
 
   dom.resetLayout.addEventListener("click", () => {
-    // « Réinitialiser » quitte d'abord le focus, vide la recherche, puis remet la
-    // disposition automatique.
-    if (state.focusPositions) app.leaveFocus();
+    // « Réinitialiser » rend la vue de départ : aucune table choisie, recherche
+    // vide, « Toutes les liaisons » éteint, disposition automatique.
+    if (state.focused) app.leaveFocus();
     app.clearSearch();
+    app.setShowAll(false);
+    app.updateDownloadButton();
     const positions = resetPositions(state);
     dom.canvasContent.querySelectorAll(".table-card").forEach((card) => {
       const pos = positions[card.dataset.id];
@@ -74,12 +76,12 @@ export function initApp(dom, rawTables = TABLES, options = {}) {
       card.style.top = `${pos.y}px`;
     });
     const view = app.currentView(app.getDisplay());
-    // drawWires respecte le mode choisi : en « Mode focus », les liaisons restent masquées.
-    app.drawWires(view);
+    app.drawWires(view); // liaisons masquées, comme au départ
     app.updateCanvasSize(view.tables); // les tables ont changé de place
     app.fitToView();
   });
 
   app.renderAll();
-  app.fitWhenReady(app.isPhone() ? app.showStartTable : app.fitToView);
+  // Téléphone ou ordinateur : décidé quand la taille de l'écran est connue.
+  app.fitWhenReady(() => (app.isPhone() ? app.showStartTable() : app.fitToView()));
 }

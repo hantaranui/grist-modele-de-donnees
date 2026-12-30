@@ -35,6 +35,7 @@ const dom = {
   phoneLegendBtn: byId("phone-legend"),
   phoneHealthBtn: byId("phone-health"),
   phonePdfBtn: byId("phone-pdf"),
+  searchEmpty: byId("search-empty"),
   phoneSearchBtn: byId("phone-search"),
   phoneVeil: byId("phone-veil"),
   sidebarPane: byId("sidebar-pane"),

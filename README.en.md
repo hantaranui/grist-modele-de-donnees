@@ -98,7 +98,7 @@ You don't need a Grist account. The demo shows a fictional library and nothing i
 ## 🚧 Known limits
 
 - Edit mode is not available on phones: it is designed for a computer.
-- The cards and the sidebar cannot be reached with the keyboard yet.
+- With the keyboard, you can choose a table from the list, but the cards cannot be reached yet.
 - If you change the structure elsewhere in Grist, reload the widget to see the change.
 - The widget does not work embedded (iframe) in a web page other than Grist. Use a link instead.
 
