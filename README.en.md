@@ -154,4 +154,4 @@ Designed and directed by **Hanta** ([@hantaranui](https://github.com/hantaranui)
 
 The PDF is created with [jsPDF](https://github.com/parallax/jsPDF).
 
-**MIT** license.
+[MIT](LICENSE) license.

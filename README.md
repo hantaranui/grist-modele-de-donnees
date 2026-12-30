@@ -151,4 +151,4 @@ Conçu et piloté par **Hanta** ([@hantaranui](https://github.com/hantaranui)). 
 
 Le PDF est fabriqué avec [jsPDF](https://github.com/parallax/jsPDF).
 
-Licence **MIT**.
+Licence [MIT](LICENSE).
